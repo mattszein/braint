@@ -1,7 +1,7 @@
 //! `PluginHandle` — a live handle to a running plugin child process.
 
 use braint_proto::{
-    JsonRpcRequest, JsonRpcResponse, PluginVerbRequest, PluginVerbResponse, METHOD_PLUGIN_VERB,
+    JsonRpcRequest, JsonRpcResponse, METHOD_PLUGIN_VERB, PluginVerbRequest, PluginVerbResponse,
     plugin::PluginManifest,
 };
 use serde_json::Value;

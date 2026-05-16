@@ -139,14 +139,15 @@ Plugins run as separate processes managed by the daemon. They communicate over s
 
 In-process Rust plugins (as crates compiled in) stay possible for core plugins where performance matters, but the *default* model is out-of-process.
 
-### Plugin tiers: system vs. external
+### Plugin tier: one tier, not two
 
-The product doc introduces a distinction the tech model needs to enforce:
+All plugins use the same JSON-RPC protocol, the same manifest format, and the same subprocess model. There is one tier of plugins — the earlier "system plugins vs. external plugins" distinction was removed.
 
-- **System plugins** define the platform's vocabulary. They live in the daemon's repo, version-lock to the daemon, ship together. Examples: capture, tasks, focus, notes, triage, breakdown, search, daily-log. Breaking changes here are daemon-version-bumps.
-- **External plugins** extend the system. Separate versioning, separate repos, independent release cadence. Examples: crypto, news, learning, ai-router, weather, soccer.
+What were called "system plugins" (tasks, focus, notes, triage, breakdown, search, daily-log) are **core daemon features** — built into the daemon binary, not subprocesses. Core handles everything that defines the platform's vocabulary and works with zero plugins installed.
 
-Same JSON-RPC protocol, same manifest format. The daemon doesn't *technically* enforce the distinction at runtime — it's a governance pattern, not a permission boundary. But in practice: a system plugin's manifest is loaded from the bundled plugins directory at startup; external plugins are loaded from the user plugins directory (`~/.local/share/<name>/plugins/`). Two directories, same loader.
+**Plugins** are for genuinely optional extensions: external integrations, feed fetchers, optional AI-augmented workflows. Examples: crypto, news, learning, ai-router, weather, soccer scores.
+
+The bundled plugin directory (`<install-prefix>/lib/<name>/plugins/`) and the user plugin directory (`~/.local/share/<name>/plugins/`) use the same loader — no technical difference, just a convention for first-party vs. user-supplied plugins.
 
 ### Plugin manifest via `--manifest` flag
 
@@ -161,12 +162,38 @@ Why this rather than a parallel TOML or YAML file alongside the binary:
 
 Some constraints the daemon should enforce (or document for plugin authors):
 
-- **Events from plugins are namespaced.** A plugin named `tasks` can only emit events under `tasks.*`. The daemon refuses unprefixed or foreign-prefixed event names. This makes the global event vocabulary stay coherent.
-- **Plugins own their own entry kinds.** The `tasks` plugin owns `EntryKind::Todo`. Other plugins can read these entries, can subscribe to their events, but can't mutate them directly — mutations route through the owning plugin's verbs.
-- **Verbs are unique.** The daemon refuses to register two plugins claiming the same verb name. Resolution: rename one, or future versions introduce namespacing.
+- **Events from plugins are namespaced.** A plugin named `crypto` can only emit events under `crypto.*`. The daemon refuses unprefixed or foreign-prefixed event names. This makes the global event vocabulary stay coherent.
+- **Plugins own their own entry kinds.** A plugin that declares `EntryKind::PriceReading` owns it. Other plugins can read these entries and subscribe to their events, but can't mutate them directly.
+- **Verbs are unique.** The daemon refuses to register two plugins claiming the same verb name. Plugins claim one top-level verb namespace; subcommands are the plugin's internal concern.
 - **Plugin API version.** The manifest declares a daemon API version. If the daemon version is incompatible, the plugin is refused with a clear error. Prevents subtle protocol drift breaking things silently.
 
 These rules cost nothing in the simple case and prevent the platform vocabulary from fragmenting as third-party plugins arrive.
+
+### Verb taxonomy
+
+Six categories; understanding which category a verb belongs to determines where it's implemented:
+
+| Category | Examples | Where implemented | Notes |
+|----------|----------|-------------------|-------|
+| Creation | `idea`, `todo`, `note`, `capture` | Core | Each creates an entry of a specific kind |
+| Lifecycle | `done`, `cancel`, `block`, `unblock` | Core | Status mutations on lifecycle-bearing kinds |
+| Universal mutation | `update`, `tag`, `move`, `delete` | Core | Operate on any entry kind |
+| Query | `find`, `list` | Core | Read-only; work across all kinds |
+| State | `focus`, `unfocus` | Core | Mutate daemon state, not entries |
+| Interactive flow | `triage`, `breakdown` | Core | Multi-turn JSON-RPC conversations |
+| Plugin-namespaced | `crypto price`, `learning topic` | Plugin | Plugin owns one top-level verb namespace |
+
+**Lifecycle-bearing kinds.** A kind declares whether it supports status transitions. In core, only `Todo` is lifecycle-bearing. A plugin introducing a new kind can declare it lifecycle-bearing in its manifest — the core lifecycle verbs (`done`, `cancel`, `block`, `unblock`) then work on it automatically.
+
+**Creation aliases.** Each creation verb has aliases: `add <kind>`, `new <kind>`, `create <kind>`. The bare form (`idea ...`) is canonical for capture (minimal friction). The alias form (`add idea ...`) is accepted — useful in scripts and TUI command-mode. Both route to the same handler.
+
+**Plugin-namespaced verbs.** A plugin claims one top-level verb name (e.g., `crypto`). All subcommands live beneath it (`crypto price`, `crypto threshold`). No collisions with core verbs. The daemon routes the `crypto` verb to the owning plugin; the plugin dispatches subcommands internally.
+
+**Ingest dispatcher priority order:**
+1. Plugin-owned verb → plugin handler
+2. Core lifecycle verb (`done`, `cancel`, `block`, `unblock`) → mutation handler
+3. `kind` is Some (creation verb) → creation handler
+4. Else → `ERR_PARSE "unknown verb"`
 
 ## Event bus: causality, idempotency, recursion guards
 

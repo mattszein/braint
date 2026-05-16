@@ -220,34 +220,48 @@ Read the phase before starting it. Reference it while working. Update it if you 
 
 ---
 
-## Phase 4b — Tasks plugin + TUI integration
+## Phase 4b — Core lifecycle verbs + TUI task views
 
 **Pre-flight check**
-- Phase 4a complete. The plugin infrastructure is proven by `hello`.
-- The `tasks` plugin's verb shapes and state model are sketched on paper.
+- Phase 4a complete. Plugin infrastructure proven by `hello`.
+- Verb taxonomy understood: lifecycle verbs (`done`, `cancel`, `block`, `unblock`) are core daemon handlers, not plugins.
+- Status values decided: `open`, `done`, `cancelled`, `blocked` — stored as `status:` principal tag.
 
 **Steps in order**
-1. **`plugins/tasks` crate**: handles `todo`, `done`, `drop`, `block` verbs. State transitions are pure functions over `Entry`. Subtasks are markdown checkboxes in the body. Uses `plugin-sdk` attribute macros.
-2. **`core`**: a `Task` view over `Entry` — given `Entry { kind: Todo, … }`, derive current state from the `status:` principal tag.
-3. **`cli` subcommands**: `done <id>`, `drop <id>`, `block <id>`, `tasks list [--project ...] [--status ...] [--when ...]`. Reads go through normal storage queries (not the plugin). Mutations route through the plugin via the verb path.
-4. **`cli` TUI**: add `Today` and `Tasks` panels. Subscribe to entries with `kind:Todo`. Keystrokes: `d` mark done, `D` drop, `b` block, `t` switch to tasks view, `j/k` navigate.
-5. **End-to-end integration test**: CLI → daemon → tasks plugin → state change → SQLite update → subscription notification → TUI re-render. The whole pipe.
+1. **Verb parser extension in `core`**: recognize `done`, `cancel`, `block`, `unblock` as known lifecycle verbs. Return `VerbInvocation { verb: "done", kind: None, body: "<id>", ... }`. They have `kind: None` like unknown verbs but route to a core mutation handler.
+2. **Mutation handler in `daemon/src/handler/mutate.rs`**: `handle(state, invocation) -> Result<IngestResponse, JsonRpcError>`. Parses `invocation.body` for the entry ID (first token), fetches the entry from storage, validates it's a lifecycle-bearing kind (`EntryKind::Todo` for now), writes the new `status:` principal tag via `storage.update()`, publishes `EntryChange::Updated` to subscribers.
+3. **Ingest dispatcher priority** in `daemon/src/handler/ingest.rs`:
+   - plugin-owned verb? → plugin handler
+   - known lifecycle verb? → mutation handler
+   - `kind` is Some? → creation handler
+   - else → `ERR_PARSE "unknown verb"`
+4. **`core::TaskView`**: read-only struct derived from `Entry { kind: Todo }`. Fields: `status` (from `status:` tag), `priority`, `when_today`, `project`, `body`. Pure function `TaskView::from_entry(entry: &Entry) -> Option<TaskView>` — returns `None` if not a Todo.
+5. **`cli` subcommands**: `done <id>`, `cancel <id>`, `block <id>`. Each sends an ingest request with the appropriate verb and entry ID as body. Also `tasks list [--project ...] [--status ...] [--when ...]` which queries storage directly (not via verb path).
+6. **TUI Today panel**: subscribes to `kind:Todo`. Client-side filter: `status=open AND when:today`. Ordered by priority desc, captured_at asc. Keystrokes: `d` (done), `c` (cancel), `b` (block).
+7. **TUI Tasks panel** (press `t`): same subscription, different filter controls. Shows all todos with a filter bar. Same keystrokes.
+8. **Shared task cache in TUI**: both panels read from one `Vec<Entry>` updated by a single shared subscription. Filter applied at render time. Avoids the "duplicate notification" bug from Phase 2 lessons (two overlapping subscriptions both firing on the same entry).
+9. **End-to-end integration test**: `todo for test — finish auth` → `done <id>` → assert `status:done` in SQLite → assert subscription notification received.
 
 **Architecture notes**
-- The `Task` view is read-only. It's a derivation from `Entry` + principal tags, not a separate type. This keeps the "entries are the source of truth" rule intact.
-- The TUI Today panel's query is `kind=Todo AND status=open AND when=today`. Predicate filters happen daemon-side; the panel just renders results.
+- Lifecycle verbs never touch the plugin manager. The ingest dispatcher checks the plugin router first, then checks `is_lifecycle_verb(verb)` (a hard-coded match arm — not configurable), then falls through to creation.
+- `storage.update()` was added in Phase 4a for plugin UPDATE responses. Lifecycle mutations use the same path — no new storage primitives needed.
+- `TaskView` in `core` has no I/O — pure derivation from `Entry`. Tests are table-driven with hand-constructed entries.
+- The shared task cache pattern avoids duplicate subscriptions. One subscription on `kind:Todo`; both panels filter from the same in-memory cache.
 
 **Gotchas**
-- Two TUI panels subscribing to overlapping entries (a task is in both Today and Tasks). The daemon should send one notification; the TUI's local state should know both panels need to re-render. Easiest path: each panel filters from a single shared task-state cache in the TUI.
-- "Mark done" race: user presses `d` twice quickly. Make the keystroke handler idempotent — second press is a no-op if the task is already done.
+- Lifecycle verb on wrong kind: return `ERR_PARSE` with "done only applies to lifecycle-bearing entries (got: Idea)." Never silently succeed on the wrong kind.
+- Lifecycle verb with unknown entry ID: return `ERR_STORAGE` with "entry not found: <id>."
+- `block` on an already-blocked task: idempotent — write `status:blocked` again, no error.
+- `done` on an already-done task: idempotent.
+- TUI keystroke `d`/`c`/`b` on a nil-UUID (from a plugin Noop response): guard against it — check ID before sending.
 
 **Tips**
-- Copy phase 2's TUI subscription pattern: each panel owns a subscription, renders from local state, updates on notifications.
-- For task ordering in Today: by priority desc, then by capture time asc. Simple and predictable.
-- The CLI's `tasks list --json` is the test scaffold for everything — pipe it into jq, assert on shape.
+- The entry ID in `done <id>` is long (UUID). In the TUI, show only the first 8 chars for readability, but always send the full UUID to the daemon.
+- For `tasks list --json`, NDJSON output is the test scaffold — pipe into `jq`, assert on fields.
+- Write `TaskView::from_entry` tests before implementing TUI panels — the panels depend on it.
 
 **Definition of done**
-- The phase 4b demo (todo → appears in TUI Today → press d → marks done → TUI updates) works. CLI list-with-filters works. State transitions tested.
+- `todo` + `done`/`cancel`/`block` round-trip correctly through the core mutation handler. TUI Today and Tasks panels update live on status changes. `tasks list` CLI filters work. Integration test passes.
 
 ---
 

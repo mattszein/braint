@@ -21,6 +21,14 @@ pub struct VerbInvocation {
     pub tags: TagSet,
 }
 
+/// Returns `true` if `verb` is a lifecycle mutation verb.
+///
+/// Lifecycle verbs route to the mutation handler, not a plugin or creation handler.
+/// They share the same `kind: None` parse result as plugin extension verbs.
+pub fn is_lifecycle_verb(verb: &str) -> bool {
+    matches!(verb, "done" | "cancel" | "block" | "unblock")
+}
+
 /// Known prefix strings that prevent `for <next>` from consuming a project id.
 const KNOWN_PREFIXES: &[&str] = &[
     "project:",

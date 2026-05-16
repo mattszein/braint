@@ -72,4 +72,40 @@ pub enum Command {
         /// The pending entry UUID
         pending_id: String,
     },
+    /// Mark a todo as done
+    Done {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Block a todo (mark as blocked)
+    Block {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Task management subcommands
+    Tasks {
+        #[command(subcommand)]
+        sub: TasksSubcommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum TasksSubcommand {
+    /// List todos with optional filters
+    List {
+        /// Filter by project
+        #[arg(long)]
+        project: Option<String>,
+        /// Filter by status (open, done, cancelled, blocked)
+        #[arg(long)]
+        status: Option<String>,
+        /// Show only tasks tagged when:today
+        #[arg(long)]
+        today: bool,
+    },
+    /// Cancel a todo (lifecycle mutation)
+    Cancel {
+        /// The entry UUID
+        entry_id: String,
+    },
 }

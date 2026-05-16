@@ -1,6 +1,6 @@
 //! Integration tests for the Phase 2 verb grammar parser.
 
-use braint_core::parse_verb;
+use braint_core::{is_lifecycle_verb, parse_verb};
 use braint_proto::{EntryKind, PrincipalTag, ProjectId};
 
 struct Case {
@@ -519,4 +519,52 @@ fn double_dash_separator() {
         principal: vec![],
         free: vec![],
     });
+}
+
+// --- Lifecycle verb tests ---
+
+#[test]
+fn lifecycle_done_parses() {
+    let inv = parse_verb("done abc123").unwrap();
+    assert_eq!(inv.verb, "done");
+    assert_eq!(inv.kind, None);
+    assert_eq!(inv.body, "abc123");
+}
+
+#[test]
+fn lifecycle_cancel_parses() {
+    let inv = parse_verb("cancel abc123").unwrap();
+    assert_eq!(inv.verb, "cancel");
+    assert_eq!(inv.kind, None);
+    assert_eq!(inv.body, "abc123");
+}
+
+#[test]
+fn lifecycle_block_parses() {
+    let inv = parse_verb("block abc123").unwrap();
+    assert_eq!(inv.verb, "block");
+    assert_eq!(inv.kind, None);
+}
+
+#[test]
+fn lifecycle_unblock_parses() {
+    let inv = parse_verb("unblock abc123").unwrap();
+    assert_eq!(inv.verb, "unblock");
+    assert_eq!(inv.kind, None);
+}
+
+#[test]
+fn is_lifecycle_verb_recognizes_all_four() {
+    assert!(is_lifecycle_verb("done"));
+    assert!(is_lifecycle_verb("cancel"));
+    assert!(is_lifecycle_verb("block"));
+    assert!(is_lifecycle_verb("unblock"));
+}
+
+#[test]
+fn is_lifecycle_verb_rejects_others() {
+    assert!(!is_lifecycle_verb("idea"));
+    assert!(!is_lifecycle_verb("todo"));
+    assert!(!is_lifecycle_verb("hello"));
+    assert!(!is_lifecycle_verb(""));
 }

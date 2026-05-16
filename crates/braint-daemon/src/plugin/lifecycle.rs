@@ -34,9 +34,7 @@ async fn write_async_frame<W: AsyncWriteExt + Unpin>(
 /// Fetch and validate the plugin manifest by running `binary --manifest`.
 ///
 /// Returns an error if the process exits non-zero or if the output is not valid JSON.
-pub async fn fetch_manifest(
-    binary: &PathBuf,
-) -> Result<PluginManifest, crate::error::DaemonError> {
+pub async fn fetch_manifest(binary: &PathBuf) -> Result<PluginManifest, crate::error::DaemonError> {
     let output = Command::new(binary).arg("--manifest").output().await?;
     if !output.status.success() {
         return Err(crate::error::DaemonError::PluginManifestError(format!(
@@ -89,9 +87,7 @@ pub async fn spawn_plugin(
         loop {
             match read_async_frame(&mut reader).await {
                 Ok(frame) => {
-                    if let Ok(resp) =
-                        serde_json::from_slice::<JsonRpcResponse<Value>>(&frame)
-                    {
+                    if let Ok(resp) = serde_json::from_slice::<JsonRpcResponse<Value>>(&frame) {
                         let id = resp.id;
                         if let Some(tx) = pending_clone.lock().await.remove(&id) {
                             let _ = tx.send(resp);

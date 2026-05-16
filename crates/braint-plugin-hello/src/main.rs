@@ -2,8 +2,7 @@
 
 use braint_plugin_sdk::Plugin;
 use braint_proto::{
-    DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock, TagSet,
-    plugin::PluginVerbResponse,
+    DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock, TagSet, plugin::PluginVerbResponse,
 };
 
 fn main() {

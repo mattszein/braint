@@ -1,7 +1,7 @@
 //! Ingest handler — parse verb and commit immediately for all sources.
 
 use crate::server::state::DaemonState;
-use braint_core::parse_verb;
+use braint_core::{is_lifecycle_verb, parse_verb};
 use braint_proto::{
     ERR_PARSE, ERR_STORAGE, EntryChange, EntryId, IngestRequest, IngestResponse, JsonRpcError,
     PluginVerbRequest, PluginVerbResponse,
@@ -48,7 +48,12 @@ pub async fn handle(
         return handle_plugin_response(state, plugin_resp).await;
     }
 
-    // Built-in verb: kind must be Some.
+    // Lifecycle verb: done, cancel, block, unblock.
+    if is_lifecycle_verb(&invocation.verb) {
+        return super::mutate::handle(state, invocation).await;
+    }
+
+    // Built-in creation verb: kind must be Some.
     let kind = invocation.kind.ok_or_else(|| {
         JsonRpcError::new(ERR_PARSE, format!("unknown verb: {}", invocation.verb))
     })?;

@@ -5,4 +5,5 @@
 pub mod confirm;
 pub mod ingest;
 pub mod list;
+pub mod mutate;
 pub mod subscribe;

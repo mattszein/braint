@@ -182,26 +182,27 @@ Vim-style keybindings by default (`hjkl`, `:` for command mode, `/` for search),
 
 ---
 
-## Phase 4b — Tasks plugin + TUI integration
+## Phase 4b — Core lifecycle verbs + TUI task views
 
-**Goal:** The first real plugin (`tasks`) is built on the now-proven infrastructure. The TUI grows task panels with live updates.
+**Goal:** Task status mutations work. The TUI grows task panels with live updates. No plugin involved — lifecycle verbs (`done`, `cancel`, `block`, `unblock`) are core daemon handlers.
 
 **Scope:**
-- `plugins/tasks` crate: provides verbs `todo`, `done`, `drop`, `block`. Manages task state transitions. Subtasks as markdown checkboxes (in the body). Status, priority, scope, when, due, repeat are stored as principal tags.
-- `core`: a `Task` view over `Entry` — given an entry of kind `Todo`, derive its current state, priority, etc. from principal tags. The "entry is the source of truth" rule holds.
-- `cli`: new subcommands `done <id>`, `drop <id>`, `block <id>`, `tasks list [filters]`. `tasks list` supports `--project`, `--status`, `--when`, etc.
-- `cli` (TUI): add a **Today** panel showing tasks with `when:today`, ordered by priority. Add a **Tasks** view (press `t`) listing all tasks with filters. Mark done / drop / block via single keystrokes. The panels subscribe to task events; state changes show up live.
+- `core`: extend verb parser to recognize lifecycle verbs (`done`, `cancel`, `block`, `unblock`). Return `VerbInvocation { verb, kind: None, body: "<id>", ... }` — same shape as unknown verbs, but the daemon routes them to a core mutation handler, not a plugin.
+- `daemon`: mutation handler in the ingest path (`daemon/src/handler/mutate.rs`). Dispatcher priority: plugin-owned verb → core lifecycle verb → core creation verb → error. Handler parses the entry ID from `body`, fetches the entry, validates it's a lifecycle-bearing kind (currently only `Todo`), writes `status:<new_status>` via `storage.update()`, publishes `EntryChange::Updated`.
+- `core`: a `TaskView` over `Entry` — given `Entry { kind: Todo, … }`, derive current state, priority, `when_today`, project from principal tags. Pure function; read-only; entry is the source of truth.
+- `cli`: new subcommands `done <id>`, `cancel <id>`, `block <id>`, `tasks list [--project] [--status] [--when]`. Mutations go through the verb path. Reads go through storage queries.
+- `cli` (TUI): add a **Today** panel showing todos with `when:today`, ordered by priority. Add a **Tasks** view (press `t`) listing all todos with filter controls. Single shared `kind:Todo` subscription; each panel filters client-side from one shared cache. Keystrokes: `d` done, `c` cancel, `b` block.
 
 **Out of scope:**
-- Focus filtering. That's phase 6.
-- Breakdown. That's phase 6.
-- Recurring task instantiation (the `repeat:` directive is *stored* but no scheduler runs yet — that's phase 7).
+- Focus filtering — Phase 6.
+- Breakdown — Phase 6.
+- Recurring task instantiation (`repeat:` directive stored but no scheduler yet — Phase 7).
 
-**Demo:** Voice or CLI: `todo for pro-rails — finish auth refactor`. Open the TUI — the new task appears in Today (it had `when:today` if you said so) and in the Tasks view. Press `d` on it to mark done; the row updates immediately. Confirm via `<name>-cli tasks list --project pro-rails` from another terminal.
+**Demo:** CLI: `todo for pro-rails — finish auth refactor when:today`. Open the TUI — the task appears in the Today panel. Press `d` — marks done, row updates immediately. Confirm via `<name>-cli tasks list --project pro-rails` from another terminal.
 
-**Tests:** State-transition unit tests in `plugins/tasks/core`. Integration test that uses CLI to add and complete a task end-to-end. TUI smoke tests on the Today and Tasks panels.
+**Tests:** Lifecycle verb unit tests (each status transition). Integration test: CLI → daemon mutation handler → `storage.update()` → subscription notification → TUI re-render. Idempotency: `done` on an already-done task is a no-op.
 
-**Time:** 3–4 days. The infrastructure is already there from 4a; this is mostly product surface work.
+**Time:** 3–4 days. The infrastructure is already there from 4a (mutation handler reuses `storage.update()`); this is product surface work.
 
 ---
 

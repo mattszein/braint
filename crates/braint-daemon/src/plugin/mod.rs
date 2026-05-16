@@ -39,9 +39,7 @@ impl PluginManager {
     ///
     /// Directories that don't exist are silently skipped.
     /// Individual plugin load failures are logged as warnings but do not abort the scan.
-    pub async fn load(
-        plugin_dirs: &[PathBuf],
-    ) -> Result<Self, crate::error::DaemonError> {
+    pub async fn load(plugin_dirs: &[PathBuf]) -> Result<Self, crate::error::DaemonError> {
         let mut manager = Self::empty();
 
         for dir in plugin_dirs {
@@ -90,10 +88,7 @@ impl PluginManager {
     }
 
     /// Load a single plugin binary: fetch manifest, validate, register verbs, spawn.
-    async fn load_plugin(
-        &mut self,
-        binary: &PathBuf,
-    ) -> Result<(), crate::error::DaemonError> {
+    async fn load_plugin(&mut self, binary: &PathBuf) -> Result<(), crate::error::DaemonError> {
         let manifest = lifecycle::fetch_manifest(binary).await?;
         self.validate_manifest(&manifest)?;
         let name = manifest.name.clone();
@@ -110,10 +105,7 @@ impl PluginManager {
     }
 
     /// Validate a manifest against governance rules.
-    fn validate_manifest(
-        &self,
-        m: &PluginManifest,
-    ) -> Result<(), crate::error::DaemonError> {
+    fn validate_manifest(&self, m: &PluginManifest) -> Result<(), crate::error::DaemonError> {
         if m.api_version != PLUGIN_API_VERSION {
             return Err(crate::error::DaemonError::PluginGovernance(format!(
                 "plugin '{}' api_version {} != daemon's {}",
@@ -124,7 +116,7 @@ impl PluginManager {
         for topic in &m.events_subscribed {
             if !topic.starts_with(&format!("{}.", m.name)) {
                 return Err(crate::error::DaemonError::PluginGovernance(format!(
-                    "plugin '{}' event topic '{}' must start with '{}.'" ,
+                    "plugin '{}' event topic '{}' must start with '{}.'",
                     m.name, topic, m.name
                 )));
             }
@@ -149,9 +141,7 @@ impl PluginManager {
         req: PluginVerbRequest,
     ) -> Result<PluginVerbResponse, crate::error::DaemonError> {
         let plugin_name = self.router.owner(verb).ok_or_else(|| {
-            crate::error::DaemonError::PluginGovernance(format!(
-                "no plugin owns verb '{verb}'"
-            ))
+            crate::error::DaemonError::PluginGovernance(format!("no plugin owns verb '{verb}'"))
         })?;
         let handle = self
             .handles

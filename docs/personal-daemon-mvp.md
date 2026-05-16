@@ -37,22 +37,25 @@ That's the demo. Small surface, but every layer of the platform is real.
 - Plugin loader
 - **TUI inspector** built into the CLI binary (dual-mode: no args = TUI, with args = one-shot CLI) — the canonical interactive surface, ratatui-based, works on Linux/macOS/Windows and over SSH
 
-## In scope — Starter plugins
+## In scope — Core capabilities (built-in)
 
-Plugins ship in two tiers: **system plugins** version-lock to the daemon and define the platform's vocabulary; **external plugins** evolve independently. The MVP ships 8 system plugins and 1 external plugin (crypto) as the canonical external-plugin reference.
+The following capabilities are built into the daemon — no plugins required:
 
-**System plugins** (define the vocabulary):
-1. **capture** — voice/CLI/widget input → scratch (or project if context provided)
-2. **tasks** — verbs (`todo`, `done`, `drop`, `block`), states, priority, scope, `when:today`, `repeat:`, subtasks as markdown checkboxes
-3. **notes** — markdown bodies, per-project
-4. **focus** — set/clear current project, emits events; `scope:always` items always surface
-5. **breakdown** — executive-function aid for decomposing a goal into 3–5 concrete steps
-6. **triage** — process scratch into projects
-7. **daily-log** — end-of-day auto-summary (driven by a job)
-8. **search** — text + tag + type + project filters, voice "find X" verb
+- **Creation verbs**: `idea`, `todo`, `note`, `capture` — landing entries in scratch or directly in projects. Aliases `add <kind>`, `new <kind>`, `create <kind>` also accepted.
+- **Lifecycle verbs**: `done`, `cancel`, `block`, `unblock` — task status transitions (Todo entries). Core because status mutations must work even with zero plugins installed.
+- **Universal mutation**: `update <id> <body>`, `tag <id> +foo -bar`, `move <id> <project>`, `delete <id>`
+- **Query**: `find <query>` and `list <kind> [filters]`
+- **State**: `focus <project>`, `unfocus`; `scope:always` items always surface regardless of focus
+- **Interactive flows**: `triage` (scratch → projects), `breakdown <id>` (task → 3–5 concrete steps)
+- **Notes**: markdown bodies, per-project, file-backed, watched for external edits via `notify`
+- **Search**: FTS5 full-text and tag-filtered queries
+- **Daily log**: end-of-day auto-summary driven by an internal scheduled job
 
-**External plugin** (proves the third-party model):
-9. **crypto** — per-asset config, threshold notifications, glance widget. Reference implementation external plugin authors copy from.
+## In scope — Plugin
+
+One plugin ships with MVP — it proves the plugin model, demonstrates all plugin primitives (namespaced verb, jobs, hooks, data types, notifications, widgets), and is the reference implementation plugin authors copy:
+
+1. **crypto** — per-asset config, threshold notifications, glance widget. Verb: `crypto price <asset>`, `crypto threshold <asset> <value>`.
 
 ## Out of scope (roadmap, post-MVP)
 
@@ -85,10 +88,10 @@ Each step is demoable on its own.
 1. **Skeleton.** CLI ingest + scratch + one widget. End-to-end pipe working with one verb (`capture` or `idea`).
 2. **Verb grammar.** Multiple verbs, principal tags, confirmation flow.
 3. **Voice via Voxtype.** Document and test the integration recipe (CLI pipe / post_process_command / file watcher). Confirmation flow tuned for voice-sourced input.
-4. **Content plugins.** Tasks (with states, priority, `when:today`, subtasks) + notes + search.
-5. **Structure plugins.** Focus + triage + breakdown.
-6. **State + observability.** Event system + jobs + hooks + daily-log.
-7. **Proof of plugin model.** Crypto plugin as the external-facing example: "anyone can build a plugin."
+4. **Task views.** Core lifecycle verbs (`done`, `cancel`, `block`, `unblock`) + TUI Today and Tasks panels + task filtering.
+5. **Structure.** Focus + triage + breakdown as core daemon features.
+6. **State + observability.** Event system + jobs + hooks + daily-log (core job).
+7. **Plugin model.** Crypto plugin as the canonical "this is what a plugin looks like" example.
 8. **Release.** Polish, docs, name, open source.
 
 ## Open questions to lock before building

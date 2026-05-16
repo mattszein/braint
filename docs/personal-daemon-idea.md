@@ -91,44 +91,42 @@ Later that evening you open your laptop. The Zig doc is already there. So is the
 ### Projects as the backbone
 A project is any **container of intent** — not just code. `pro-rails` is a project. `redecorate the living room` is a project. `learn Zig` is a project. `my day job` is a project. Everything else (tasks, notes, ideas, docs, learning material) hangs off a project. Captures with no project land in **scratch** until you triage them.
 
-### Plugins (everything else)
-Plugins are small mini-products that share the platform. Each plugin contributes some combination of:
-- **Verbs** (`idea`, `todo`, `done`, `breakdown`, `learn`, `price`, ...) — the vocabulary users invoke via CLI, voice, or LLM
+### Core (the daemon itself, always available)
+
+In addition to the storage and event primitives listed above, the daemon's core includes all of the platform's built-in vocabulary:
+
+- **Creation verbs**: `idea`, `todo`, `note`, `capture` — create entries of each kind. Aliases `add <kind>`, `new <kind>`, `create <kind>` are also accepted; the bare form is canonical for fast capture.
+- **Lifecycle verbs**: `done`, `cancel`, `block`, `unblock` — status mutations on lifecycle-bearing kinds (currently only Todo). Simple tag writes; core because marking a task done should never require a subprocess to be alive.
+- **Universal mutation verbs**: `update`, `tag`, `move`, `delete` — operate on any entry kind.
+- **Query verbs**: `find`, `list` — full-text and structured search across all entries.
+- **State verbs**: `focus`, `unfocus` — set and clear current project focus.
+- **Interactive flows**: `triage`, `breakdown` — multi-turn executive-function aids built into the daemon.
+- **Notes**: markdown bodies, per-project, file-backed, watched for external edits.
+- **Search**: FTS5 full-text and tag-filtered queries.
+- **Daily log**: end-of-day auto-summary driven by an internal job.
+
+These work with zero plugins installed. The core is the product.
+
+### Plugins (optional extensions, out-of-process)
+
+Plugins are subprocesses that extend the platform with genuinely optional capabilities. They communicate with the daemon over stdio JSON-RPC. One governance tier — no distinction between "system" and "external." The bundled plugin directory and the user plugin directory use the same loader.
+
+Each plugin contributes some combination of:
+- **A namespaced verb** — the plugin owns one top-level verb name; all subcommands live beneath it (`crypto price <asset>`, `learning topic <body>`)
 - **Widgets** — small renderable surfaces
 - **Jobs** — scheduled background work
 - **Hooks** — reactions to events from other plugins
-- **Data types** — kinds of entries it owns
-- **Notifications** — what it can emit and how
+- **Data types** — entry kinds the plugin owns
+- **Notifications** — what it can emit
 
-Plugins come in **two governance tiers** with the same technical contract:
-
-- **System plugins** define the platform's vocabulary and ship with the daemon. They version-lock to it. Examples: capture, tasks, focus, search, triage, breakdown, notes, daily-log. These can't evolve independently — they *are* the user-facing language of the system. If the breakdown verb changes shape, the whole product changes.
-- **External plugins** are everything else. Independent versioning. Anyone can write one. Examples: crypto, news, calendar, weather, soccer scores, reading queue. They extend the system but don't redefine its vocabulary.
-
-Same plugin protocol, different release discipline. This keeps the product coherent while leaving the door open for an ecosystem.
-
-Plugins (across both tiers) come in two technical flavors:
+Plugins come in two technical flavors:
 
 - **Feeds** — bring data in and display it. Read-only, scheduled, glanceable. Crypto, news, weather, calendar, soccer scores, stock prices.
-- **Actions** — take input from you and do something with it. Capture, todos, notes, ideas, learning, research, triage, breakdown.
+- **Actions** — take input and do something with it. Learning, research, AI-routing, third-party integrations.
 
-Both share the same primitives; they just feel different in use.
-
-Examples of plugins, organized by tier:
-
-**System plugins** (define the vocabulary, ship with the daemon, version-locked):
-- **capture** — voice/CLI/widget input lands in scratch (or in a project if context was provided)
-- **tasks** — add, complete, list, filter; supports states (open, in-progress, blocked, done, dropped), priority, scope, repeat, when/due
-- **notes** — per-project, markdown bodies on disk
-- **focus** — set/clear current project; emits events
-- **breakdown** — executive-function aid for decomposing a goal into 3–5 concrete steps
-- **triage** — process scratch into projects
-- **search** — full-text and tag-filtered queries across all entries
-- **daily-log** — end-of-day auto-summary
-
-**External plugins** (independent versioning, anyone can write one):
+Examples of plugins:
+- **crypto** — per-asset configs, thresholds, notifications, glance widget. The canonical reference implementation plugin authors copy. Verb: `crypto price <asset>`, `crypto threshold <asset> <value>`.
 - **learning** — topic-oriented; generates docs, tracks progress, surfaces review prompts
-- **crypto** — per-asset configs, thresholds, notifications, glance widget
 - **news** — RSS feeds, notification on matches
 - **ai-router** — optional LLM fallback when rules don't match; exposes verbs and context via MCP
 - (Anyone can build more: soccer scores, weather, reading queue, clipboard history, git status...)
@@ -169,7 +167,7 @@ This also gives sync flexibility for free: the markdown half can ride on Syncthi
 
 The capture surface never gets in the way. Less context = more triage later. More context = no triage needed.
 
-**Verbs are a first-class concept.** Plugins contribute verbs to a global vocabulary (`idea`, `todo`, `note`, `done`, `breakdown`, `learn`, `focus`, `triage`, `find`, `price`, ...). Each verb works across all three input modes: CLI (`/idea project:pro-rails ...`), voice grammar (`idea pro-rails ...`), and LLM routing (natural language, via MCP). A plugin defines a verb once and gets all three for free.
+**Verbs are a first-class concept.** The daemon's built-in verb vocabulary covers creation (`idea`, `todo`, `note`, `capture`), lifecycle (`done`, `cancel`, `block`, `unblock`), mutation (`update`, `tag`, `move`, `delete`), query (`find`, `list`), state (`focus`, `unfocus`), and interactive flows (`triage`, `breakdown`). Plugins add a namespaced verb for each optional capability (`crypto price`, `learning topic`, ...). Each verb works across all three input modes: CLI, voice grammar, and LLM routing (natural language, via MCP).
 
 **Triage is a named verb, not a hidden chore.** Captures with no project land in scratch. Triage is the act of assigning a project, type, and intent to scratch items. It can happen at capture (provide context up front), later (widget, voice command "triage scratch", morning ritual), or be auto-suggested by the system based on context (focus, similar past captures, LLM analysis). Default behavior for stale scratch entries (e.g. archive after N days) is configurable — and is itself just a job a plugin runs.
 
