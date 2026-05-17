@@ -430,26 +430,68 @@ async fn handle_edit_buffer(app: &mut App, key: crossterm::event::KeyEvent, clie
     }
 }
 
+/// Normalize free-text tag input: plain words → `#word`, recognized prefixes/# kept as-is.
+fn normalize_tag_input(raw: &str) -> String {
+    const KNOWN_TAG_PREFIXES: &[&str] = &[
+        "status:",
+        "priority:",
+        "when:",
+        "due:",
+        "scope:",
+        "repeat:",
+        "type:",
+        "kind:",
+    ];
+    raw.split_whitespace()
+        .map(|tok| {
+            if tok.starts_with('#') || KNOWN_TAG_PREFIXES.iter().any(|p| tok.starts_with(p)) {
+                tok.to_string()
+            } else {
+                format!("#{tok}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 async fn handle_tag_input(app: &mut App, key: crossterm::event::KeyEvent, client: &mut Client) {
     match key.code {
         KeyCode::Esc => {
             app.tag_input = None;
         }
         KeyCode::Enter => {
-            if let (Some(entry), Some(input)) = (&app.detail_entry, app.tag_input.take()) {
-                let input = input.trim().to_string();
-                if !input.is_empty() {
-                    let text = format!("tag {} {}", entry.id, input);
+            if let (Some(entry_id), Some(input)) = (
+                app.detail_entry.as_ref().map(|e| e.id),
+                app.tag_input.take(),
+            ) {
+                let normalized = normalize_tag_input(input.trim());
+                if !normalized.is_empty() {
+                    let text = format!("tag {entry_id} {normalized}");
                     let req = IngestRequest {
-                        text,
+                        text: text.clone(),
                         source: Source::Cli,
                     };
                     match client
                         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
                         .await
                     {
-                        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                            app.status = format!("tagged: {}", &entry_id.to_string()[..8]);
+                        Ok(braint_proto::IngestResponse::Committed { entry_id: eid, .. }) => {
+                            app.status = format!("tagged: {}", &eid.to_string()[..8]);
+                            // Optimistically apply tags to detail_entry so overlay is live.
+                            if let (Ok(inv), Some(e)) =
+                                (parse_verb(&text), app.detail_entry.as_mut())
+                            {
+                                for new_tag in &inv.tags.principal {
+                                    let prefix = new_tag.prefix();
+                                    e.tags.principal.retain(|t| t.prefix() != prefix);
+                                    e.tags.principal.push(new_tag.clone());
+                                }
+                                for new_free in &inv.tags.free {
+                                    if !e.tags.free.contains(new_free) {
+                                        e.tags.free.push(new_free.clone());
+                                    }
+                                }
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => {
