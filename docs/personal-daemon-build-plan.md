@@ -206,6 +206,54 @@ Vim-style keybindings by default (`hjkl`, `:` for command mode, `/` for search),
 
 ---
 
+## Phase 4c — Entry CRUD + TUI search and filters
+
+**Goal:** Every entry is fully editable, viewable, and deletable from both CLI and TUI. Both Scratch and Tasks views gain live search and status/kind filtering.
+
+**Scope:**
+- `core`: `positional: Vec<String>` field added to `VerbInvocation` — unrecognized header tokens saved here even when a `--` separator is present. Enables `update <id> -- new body` to carry both the ID and the new body cleanly. Backward-compatible (existing handlers ignore the field).
+- `core`: `is_crud_verb(verb)` predicate for `update`, `delete`, `tag`, `untag`.
+- `daemon`: new handler `handler/crud.rs` — covers `update`, `delete`, `tag`, `untag`. Ingest dispatcher updated: plugin → lifecycle → crud → creation → error.
+  - `update <id> [field:value...] [-- new body]`: fetches entry, applies project/principal-tag/body changes, updates HLC, calls `storage.update()`, publishes `Updated`.
+  - `delete <id>`: removes from storage, publishes `EntryChange::Deleted`.
+  - `tag <id> [#free...] [principal:val...]`: adds tags (deduplicates), publishes `Updated`.
+  - `untag <id> [#free...] [principal:val...]`: removes matching tags, publishes `Updated`.
+- `storage`: `delete(id)` method.
+- `cli`: `view <id>`, `update <id> [--body text] [--project p] [--add-tag t...]`, `delete <id>` (with y/n confirm prompt), `tag <id> <tags...>`, `untag <id> <tags...>`.
+- `cli` (TUI — Search):
+  - `/` in Normal mode → enters Search mode. Typing filters the active panel client-side. No new RPC — filters the in-memory entry list by body/project substring.
+  - `Esc` clears search. `Enter` keeps the filter active and returns to Normal.
+  - Search string shown in the panel border title.
+- `cli` (TUI — Scratch filters):
+  - `f` cycles kind filter: All → Idea → Todo → Note → Capture → All.
+  - Active filter shown in the panel title chip.
+- `cli` (TUI — Tasks view filters):
+  - `s` cycles status filter in All Tasks panel: All → Open → Done → Blocked → Cancelled → All.
+  - Today panel unchanged (always open + when:today).
+  - Filter chip shown in the panel title.
+- `cli` (TUI — Entry detail):
+  - `Enter` on any selected entry → opens the Entry Detail view (full-screen overlay).
+  - Shows: kind, ID (first 8 chars), project, full body, all tags, created/modified timestamps.
+  - Keys inside detail: `d/c/b` (lifecycle, todos only), `D` (delete, with confirm), `t` (opens inline tag input — type tags to add), `Esc` (close and return).
+
+**Out of scope:**
+- Rich text or markdown rendering inside the TUI detail panel (body shown as plain text).
+- Multi-entry bulk operations (select + delete/tag). One at a time for now.
+- `untag` in TUI (only via CLI for now — interactive tag removal is Phase 6+ polish).
+
+**Demo:**
+1. `todo — write docs when:today`. In TUI press `t`, see task. Press `Enter` — detail panel opens with full tags. Press `d` — done, returns to task list. Confirm via `tasks list --status done`.
+2. Back in Scratch view, press `/`, type "CRDT" — entries filter live. Press `Esc` to clear.
+3. Press `f` once — kind filter shows "Idea only". Press `f` again — "Todo only". Press `f` again — back to All.
+4. `braint delete <id>` → prompts "Delete? [y/N]". Confirm → entry gone from TUI immediately.
+5. `braint tag <id> #important priority:high` → entry gains tags; re-run `braint view <id>` to confirm.
+
+**Tests:** Update roundtrip (body change, project change). Delete + Deleted notification. Tag additive (no duplicates). Untag removes only matched tags. Client-side search filter correctness (unit test the filter function). Status filter unit test.
+
+**Time:** 4–5 days.
+
+---
+
 ## Phase 5 — Markdown files + notes plugin
 
 **Goal:** Long-form entries live as markdown files on disk. The notes plugin uses them. External edits are picked up.

@@ -86,6 +86,14 @@ impl Storage {
         Ok(())
     }
 
+    /// Delete an entry by id. Returns `true` if a row was removed, `false` if not found.
+    pub fn delete(&mut self, id: EntryId) -> crate::error::Result<bool> {
+        let n = self
+            .conn
+            .execute("DELETE FROM entries WHERE id = ?1", [id.0.as_bytes()])?;
+        Ok(n > 0)
+    }
+
     /// Retrieve an entry by id, or `None` if it does not exist.
     pub fn get(&self, id: EntryId) -> crate::error::Result<Option<Entry>> {
         let mut stmt = self.conn.prepare(

@@ -9,5 +9,5 @@ pub mod view;
 
 pub use clock::Clock;
 pub use error::{CoreError, Result};
-pub use parse::{VerbInvocation, is_lifecycle_verb, parse_ingest, parse_verb};
+pub use parse::{VerbInvocation, is_crud_verb, is_lifecycle_verb, parse_ingest, parse_verb};
 pub use view::TaskView;

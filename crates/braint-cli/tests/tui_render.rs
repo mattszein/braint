@@ -70,5 +70,5 @@ fn after_entries_shows_in_scratch() {
     let title: String = (0..80)
         .map(|x| buffer[(x, 1)].symbol().to_string())
         .collect();
-    assert!(title.contains("Scratch (3)"), "count should be 3");
+    assert!(title.contains("Scratch (3/3)"), "count should be 3");
 }

@@ -265,6 +265,143 @@ Read the phase before starting it. Reference it while working. Update it if you 
 
 ---
 
+## Phase 4c — Entry CRUD + TUI search and filters
+
+**Pre-flight check**
+- Phase 4b complete. Lifecycle mutations round-trip. TUI has Scratch and Tasks views.
+- Understand the `VerbInvocation` positional-arg problem: `update <id> -- new body` currently loses the `<id>` token because the separator path drops unrecognized header tokens. Must fix before CRUD verbs exist.
+- Decided: `update` replaces body text only; `tag`/`untag` mutate tags; `delete` is permanent (no soft-delete in MVP).
+
+**Steps in order**
+1. **`VerbInvocation` positional field** in `crates/braint-core/src/parse/verb.rs`: add `positional: Vec<String>` to the struct. When a separator (`--`) is present, collect tokens before the separator that aren't recognized as tags into `positional` rather than discarding them. Update all existing call sites to ignore the new field (they already destructure only named fields). Add tests covering `"update <uuid> -- new body"` — positional should be `[<uuid>]`, body should be `"new body"`.
+
+2. **`is_crud_verb()` predicate** in `core/parse/verb.rs`: match arm on `"view" | "update" | "delete" | "tag" | "untag"`. Export from `core/parse/mod.rs` and `core/lib.rs`.
+
+3. **`Storage::delete(id)`** in `crates/braint-daemon/src/storage/mod.rs`: `DELETE FROM entries WHERE id = ?`. Returns `Ok(true)` if a row was deleted, `Ok(false)` if not found. Also emit `EntryChange::Deleted` from the handler (not storage).
+
+4. **`EntryChange::Deleted` variant** in `proto`: add to the enum. Update `subs.publish()` call sites in the daemon.
+
+5. **`handler/crud.rs`** — five sub-handlers dispatched by verb:
+   - `view`: fetch entry from storage, return `IngestResponse::Committed` (body contains the serialized entry text). Client-facing shortcut for inspecting an entry without going through the TUI.
+   - `update`: parse positional[0] as entry ID, body as new body text. Fetch, replace body, update HLC, `storage.update()`, publish `Updated`.
+   - `delete`: parse positional[0] as entry ID. Fetch (validate exists), `storage.delete(id)`, publish `Deleted`.
+   - `tag`: parse positional[0] as entry ID, remaining body tokens as `key:value` principal tags or free tags. Merge (deduplicate by key for principal tags), `storage.update()`, publish `Updated`.
+   - `untag`: parse positional[0] as entry ID, body tokens as tag patterns to remove. Remove matching tags, `storage.update()`, publish `Updated`.
+
+6. **Ingest dispatcher priority** in `handler/ingest.rs` (after lifecycle, before creation):
+   - `is_crud_verb(verb)?` → `crud::handle(state, invocation)`
+   - Final ordering: plugin → lifecycle → crud → creation → ERR_PARSE
+
+7. **CLI subcommands** in `crates/braint-cli/src/args.rs` and `commands/`:
+   - `braint view <entry_id>` — pretty-print entry
+   - `braint update <entry_id> -- <new body>` — replace body
+   - `braint delete <entry_id>` — remove entry
+   - `braint tag <entry_id> <key:value> [...]` — add tags
+   - `braint untag <entry_id> <pattern> [...]` — remove tags
+   - Map each to `ingest::run(verb, ...)` like lifecycle does.
+
+8. **TUI search mode** (`/` key, any view): enter a `SearchMode` variant in `AppView`. Render a search bar at the bottom. On each keystroke, filter the current view's entries client-side (case-insensitive substring on body, no IPC call). Esc exits search, restoring the unfiltered view. The filter is ephemeral — clears on view switch.
+
+9. **TUI kind filter in Scratch** (`f` key, Scratch view): cycle through `[All, Ideas, Todos, Notes, Captures]`. Render filter indicator in Scratch panel title. Applied on top of search filter.
+
+10. **TUI status filter in Tasks** (`s` key, Tasks view): cycle through `[Open, Done, Blocked, Cancelled, All]`. Default is `Open`. All Tasks panel shows the current status filter. Today panel always shows `open + when:today` (unaffected by `s`).
+
+11. **TUI entry detail overlay** (`Enter` key, any list): render a full-screen overlay with the selected entry's fields: id, kind, project, body, status, tags, timestamps. Keybindings in overlay: `d`/`c`/`b` for lifecycle (if Todo), `D` for delete (confirm prompt), `e` for edit body (opens inline edit field), `Esc` to close.
+
+12. **Subscription update for Deleted events**: TUI panels listening to entry changes must remove the entry from their local cache when `EntryChange::Deleted` arrives. Update `on_change` in `TasksPanel` and the Scratch/Activity panels.
+
+**Architecture notes**
+- `positional: Vec<String>` solves the ID-passing problem generically. CRUD verbs all follow the pattern `verb <id> [-- ...]`. Lifecycle verbs continue using `invocation.body` (first token) since they predate positional. Don't migrate lifecycle — it works and tests cover it.
+- `crud::handle` is a match on `invocation.verb`, not five separate files. Keeps routing transparent. Each arm is small enough that splitting would add indirection without clarity.
+- TUI search is purely client-side: no new IPC method, no query path, just `.filter()` over the local cache. Fast, no latency. Only limitation: doesn't search entries not already loaded. Acceptable for MVP.
+- The detail overlay reuses the same `TaskView`/`Entry` types. No new protocol. It just renders more fields from what the TUI already has in its cache.
+
+**Gotchas**
+- `delete` is permanent and not currently undoable. Guard the CLI with `--confirm` flag or a `y/N` prompt; guard the TUI with a `D` → `Delete? [y/N]` inline confirm inside the overlay. Never delete on first keypress.
+- `update` verb conflict with existing Rust ecosystem conventions: `update` might shadow or confuse if a user types it interactively in the `:` command line. The dispatch path is fine; just make sure the help overlay in the TUI and `--help` output in CLI are clear about the `-- body` separator requirement.
+- `untag` pattern semantics: decide now whether `untag <id> status` removes all `status:*` tags or requires the full `status:done` form. Recommendation: full value match only, to avoid accidental mass removal. Document this.
+- When `Deleted` fires, any TUI panel showing that entry must remove it synchronously on the next render. A stale entry in the cache that's been deleted will cause errors on lifecycle or tag operations.
+- `tag` deduplication: for principal tags with keys (e.g. `status:`, `priority:`), two `status:` values don't make sense. On `tag`, remove existing same-key principal tags before appending. For free tags, allow duplicates? No — deduplicate free tags by value too.
+
+**Tips**
+- Implement `view` CLI before the TUI detail overlay — it's a quick sanity check on the fetch path.
+- For the inline edit field in the TUI overlay, a simple `String` buffer with character-by-character input is enough. No need for a full text editor widget — the body is one line.
+- Search filter debouncing: no need for a timer in the TUI since it's client-side and instant. Just re-filter on every keypress.
+- Test `tag`/`untag` round-trips in integration tests before wiring the TUI — the tag mutation path is fiddly with JSON encoding.
+
+**Definition of done**
+- `update`, `delete`, `tag`, `untag`, `view` verbs work via CLI and are covered by integration tests. TUI `/` search filters live in any view. TUI `f` cycles kind filter in Scratch. TUI `s` cycles status filter in Tasks. TUI `Enter` opens detail overlay with lifecycle actions and delete confirm. Deleted entries disappear from TUI panels on next notification.
+
+---
+
+## Phase 4d — TUI tag/untag, kind edit, tag filter
+
+**Pre-flight check**
+- Phase 4c complete. Detail overlay works. CRUD verbs (view/update/delete/tag/untag) wired end-to-end.
+- Understand the current detail overlay state machine: `detail_entry`, `delete_confirm`, `edit_buffer` in `App`. The new tag modes will follow the same pattern — new fields, priority dispatch in `handle_key`.
+- Decide now: `retype <id> <kind>` is a standalone verb that the handler translates internally into an `update` call with kind change. It does NOT need to be surfaced as a CLI subcommand in Phase 4d (can add later). The update handler itself learns to read `kind:` from `invocation.tags.principal`.
+
+**Steps in order**
+
+1. **Extend `update` handler to accept `kind:` tag** in `handler/crud.rs`:
+   - After setting `entry.body`, check `invocation.tags.principal` for a `PrincipalTag::Type(_)` — no, that's the `type:` prefix which is different. Need a dedicated `kind:` prefix.
+   - Wait: `PrincipalTag` has no `Kind` variant. Add `Kind(String)` to `PrincipalTag` in `proto/entry.rs`, update `prefix()` / `value()` / `Display` impls, and add the `"kind:"` parsing arm in `core/parse/verb.rs`. The string values are the serde snake_case names: `"idea"`, `"todo"`, `"note"`, `"capture"`.
+   - In `handle_update`: if `invocation.tags.principal` contains `PrincipalTag::Kind(k)`, parse it to `EntryKind` and set `entry.kind`. If body is empty (no `--`), skip the body replacement.
+   - Unit tests: `"update <id> kind:todo"` → kind changes, body unchanged; `"update <id> kind:todo -- new body"` → both change.
+
+2. **`retype` verb** in `core/parse/verb.rs`:
+   - Add `"retype"` to `is_crud_verb()`. It parses like other CRUD verbs — `kind: None`, no separator needed.
+   - Grammar: `retype <id> <kind_name>`. The `<kind_name>` token (idea/todo/note/capture) is unrecognized by the header parser → falls into `body_accum`. In `handle_retype` (or fold into the crud `match`): parse `body.split_whitespace()` as `[id, kind_str]`. Construct a synthetic `PrincipalTag::Kind(kind_str)` and call the same update logic.
+   - Add `Retype { entry_id: String, kind: String }` CLI subcommand, dispatched as `"retype {id} {kind}"` through ingest.
+
+3. **TUI detail overlay — tag-add mode** (`+` key):
+   - New field in `App`: `tag_input: Option<String>` — `Some` while tag-add input is active.
+   - Priority in `handle_key`: check `tag_input.is_some()` above `delete_confirm` (same tier as `edit_buffer`). Handler: letters/backspace → buffer; Enter → send `"tag {id} {input}"` via ingest, clear buffer; Esc → clear buffer.
+   - Rendering in `render_detail`: when `tag_input.is_some()`, show existing tags line as-is, then below it a highlighted input row `  [+] <tag_input>_`. Hint line: `  Enter: apply  Esc: cancel`.
+
+4. **TUI detail overlay — tag-remove mode** (`-` key):
+   - New fields in `App`: `tag_remove_active: bool`, `tag_remove_items: Vec<String>` (flattened list of all current tags as display strings), `tag_remove_selected: usize` (cursor), `tag_remove_toggled: std::collections::HashSet<usize>` (indices to remove).
+   - When `-` pressed: build `tag_remove_items` from `detail_entry.tags` — each principal tag as `"prefix:value"`, each free tag as `"#value"`. Set `tag_remove_active = true`.
+   - Keys: `j/k` move cursor; `Space` toggles selection; `Enter` sends `"untag {id} {selected_items joined by space}"` via ingest; `Esc` cancels.
+   - Rendering: replaces the hint line area with a small scrollable list of tag chips. Selected items shown with `[x]`; unselected with `[ ]`. Cursor row highlighted.
+   - Rebuild `tag_remove_items` every time `detail_entry` changes (after ingest response updates the cached entry).
+
+5. **TUI detail overlay — kind-cycle** (`K` key):
+   - No new state needed. `K` sends `"retype {id} <next_kind>"` via ingest. Next-kind cycle: idea → todo → note → capture → idea. After success, update `detail_entry.kind` locally (optimistic).
+   - Add to hint line: `[K] cycle kind`.
+
+6. **TUI tag filter** (`#` key, any view):
+   - New field in `App`: `tag_filter: String`. Behaviour mirrors `search_query` — a persistent substring filter on tag strings (both principal `"prefix:value"` and free `"#value"` representations).
+   - `#` key: enter `Mode::TagFilter` (new mode variant), clear `tag_filter`, type input, Esc clears and exits, Enter exits keeping filter.
+   - Apply in `render_scratch`: after kind filter and search query, additionally filter entries where any tag string contains `tag_filter` (case-insensitive).
+   - Apply in `render_all_tasks` and `render_today`: same additional filter.
+   - Show tag filter indicator in header alongside search indicator: `  #"foo"`.
+   - Add to help overlay keybindings.
+
+**Architecture notes**
+- `PrincipalTag::Kind(String)` is the cleanest path for passing kind-change intent through the existing verb grammar without a new protocol surface. It goes through `invocation.tags.principal` just like `Status`, `Priority`, etc. The `update` handler is the single writer; `retype` is a thin parser alias.
+- Tag-add and tag-remove are two different interaction shapes deliberately. Add is freeform (you invent new values); remove is constrained (you can only remove what exists). Implementing both as text input would make remove error-prone — typos silently no-op instead of failing visibly.
+- `tag_remove_items` is rebuilt from `detail_entry` each time `detail_entry` is set. After a successful `untag` response, the subscription fires and `tasks.on_change` / `scratch.on_change` update the cached entries. The overlay's `detail_entry` is a snapshot — update it manually on successful untag (same pattern as `edit_buffer` does for body).
+- The tag filter (`tag_filter`) is independent of search (`search_query`). Both apply simultaneously. This avoids a combined syntax the user has to remember.
+
+**Gotchas**
+- `PrincipalTag::Kind` must survive serde round-trips. Match the pattern of other variants: `#[serde(rename_all = "snake_case", tag = "k", content = "v")]`. The value stored is the kind string, not an enum — keeps the proto layer from depending on `EntryKind` parsing logic.
+- `retype <id> <kind>` with an invalid kind string: the handler should return `ERR_PARSE "unknown kind: <value>"`. Document valid values in the help text.
+- Tag-remove cursor bounds: after `untag` removes tags, `tag_remove_items` shrinks. Guard `tag_remove_selected` against out-of-bounds before each render.
+- `tag_filter` applies to rendered tag strings, not raw JSON. Compute the display string (`prefix:value` or `#value`) for each tag before matching — same strings shown in the overlay.
+- Kind cycle in the overlay doesn't re-fetch the entry — it sends ingest and optimistically updates `detail_entry.kind`. If the ingest fails, revert the optimistic update and show error in status bar.
+
+**Tips**
+- Build tag-add first (simpler), test it, then tag-remove. They share the ingest path but different UI shapes.
+- The tag-remove list can be very short (most entries have 1–4 tags). No need for virtualization or scrolling logic for MVP.
+- Add `Mode::TagFilter` between `Mode::Search` and `Mode::Normal` in the match arms — similar dispatch pattern to search.
+- Test `retype` end-to-end with an integration test before wiring the TUI — the `kind:` tag parsing path is new and subtle.
+
+**Definition of done**
+- `update <id> kind:todo` and `retype <id> todo` change entry kind. TUI detail overlay: `+` adds tags via inline input, `-` shows selectable tag list for removal, `K` cycles kind. `#` opens tag filter bar that narrows all views by tag substring. Integration tests cover retype + kind-update. TUI tests cover new overlay modes.
+
+---
+
 ## Phase 5 — Markdown files + notes plugin
 
 **Pre-flight check**

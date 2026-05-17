@@ -151,6 +151,32 @@ async fn handle_key(
     key: crossterm::event::KeyEvent,
     client: &mut Client,
 ) -> crate::error::Result<bool> {
+    // Priority 1: tag-add input active (inside detail overlay).
+    if app.tag_input.is_some() {
+        handle_tag_input(app, key, client).await;
+        return Ok(false);
+    }
+    // Priority 2: tag-remove selection active (inside detail overlay).
+    if app.tag_remove_active {
+        handle_tag_remove(app, key, client).await;
+        return Ok(false);
+    }
+    // Priority 3: body edit buffer active (inside detail overlay).
+    if app.edit_buffer.is_some() {
+        handle_edit_buffer(app, key, client).await;
+        return Ok(false);
+    }
+    // Priority 4: delete confirm prompt (inside detail overlay).
+    if app.delete_confirm {
+        handle_delete_confirm(app, key, client).await;
+        return Ok(false);
+    }
+    // Priority 5: detail overlay active.
+    if app.detail_entry.is_some() {
+        let _ = handle_detail(app, key, client).await;
+        return Ok(false);
+    }
+    // Priority 6: mode-based dispatch.
     match app.mode {
         Mode::Normal => handle_normal(app, key, client).await,
         Mode::Help => {
@@ -163,6 +189,8 @@ async fn handle_key(
             Ok(false)
         }
         Mode::Command => handle_command(app, key, client).await,
+        Mode::Search => handle_search(app, key),
+        Mode::TagFilter => handle_tag_filter(app, key),
     }
 }
 
@@ -186,6 +214,16 @@ async fn handle_normal(
             app.command.clear();
             return Ok(false);
         }
+        KeyCode::Char('/') => {
+            app.mode = Mode::Search;
+            app.search_query.clear();
+            return Ok(false);
+        }
+        KeyCode::Char('#') => {
+            app.mode = Mode::TagFilter;
+            app.tag_filter.clear();
+            return Ok(false);
+        }
         _ => {}
     }
 
@@ -194,6 +232,14 @@ async fn handle_normal(
             KeyCode::Char('j') | KeyCode::Down => app.scratch.next(),
             KeyCode::Char('k') | KeyCode::Up => app.scratch.prev(),
             KeyCode::Char('t') => app.view = AppView::Tasks,
+            KeyCode::Char('f') => app.kind_filter = app.kind_filter.next(),
+            KeyCode::Enter => {
+                if let Some(entry) = app.scratch.selected_entry() {
+                    app.detail_entry = Some(entry.clone());
+                    app.delete_confirm = false;
+                    app.edit_buffer = None;
+                }
+            }
             _ => {}
         },
         AppView::Tasks => {
@@ -204,6 +250,9 @@ async fn handle_normal(
                 KeyCode::Char('j') | KeyCode::Down => app.tasks.nav_next(),
                 KeyCode::Char('k') | KeyCode::Up => app.tasks.nav_prev(),
                 KeyCode::Tab => app.tasks.toggle_focus(),
+                KeyCode::Char('s') => {
+                    app.tasks.status_filter = app.tasks.status_filter.next();
+                }
                 KeyCode::Char('d') => {
                     run_lifecycle(app, client, "done").await;
                 }
@@ -217,12 +266,353 @@ async fn handle_normal(
                     // pressing t again goes back to scratch
                     app.view = AppView::Scratch;
                 }
+                KeyCode::Enter => {
+                    if let Some(entry) = app.tasks.selected_entry() {
+                        app.detail_entry = Some(entry.clone());
+                        app.delete_confirm = false;
+                        app.edit_buffer = None;
+                    }
+                }
                 _ => {}
             }
         }
     }
 
     Ok(false)
+}
+
+fn handle_search(app: &mut App, key: crossterm::event::KeyEvent) -> crate::error::Result<bool> {
+    match key.code {
+        KeyCode::Esc => {
+            app.mode = Mode::Normal;
+            app.search_query.clear();
+        }
+        KeyCode::Enter => {
+            app.mode = Mode::Normal;
+            // Keep search_query active as a persistent filter.
+        }
+        KeyCode::Backspace => {
+            app.search_query.pop();
+        }
+        KeyCode::Char(c) => {
+            app.search_query.push(c);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
+async fn handle_detail(
+    app: &mut App,
+    key: crossterm::event::KeyEvent,
+    client: &mut Client,
+) -> crate::error::Result<()> {
+    let is_todo = app
+        .detail_entry
+        .as_ref()
+        .map(|e| e.kind == braint_proto::EntryKind::Todo)
+        .unwrap_or(false);
+
+    match key.code {
+        KeyCode::Esc => {
+            app.detail_entry = None;
+            app.delete_confirm = false;
+            app.edit_buffer = None;
+        }
+        KeyCode::Char('D') => {
+            app.delete_confirm = true;
+        }
+        KeyCode::Char('e') => {
+            if let Some(entry) = &app.detail_entry {
+                app.edit_buffer = Some(entry.body.clone());
+            }
+        }
+        KeyCode::Char('d') if is_todo => {
+            run_lifecycle_on_detail(app, client, "done").await;
+        }
+        KeyCode::Char('c') if is_todo => {
+            run_lifecycle_on_detail(app, client, "cancel").await;
+        }
+        KeyCode::Char('b') if is_todo => {
+            run_lifecycle_on_detail(app, client, "block").await;
+        }
+        KeyCode::Char('+') => {
+            app.tag_input = Some(String::new());
+        }
+        KeyCode::Char('-') => {
+            if let Some(entry) = &app.detail_entry {
+                app.tag_remove_items = App::build_tag_remove_items(entry);
+                app.tag_remove_active = true;
+                app.tag_remove_cursor = 0;
+                app.tag_remove_toggled.clear();
+            }
+        }
+        KeyCode::Char('K') => {
+            cycle_kind_on_detail(app, client).await;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn handle_delete_confirm(
+    app: &mut App,
+    key: crossterm::event::KeyEvent,
+    client: &mut Client,
+) {
+    match key.code {
+        KeyCode::Char('y') => {
+            if let Some(entry) = app.detail_entry.take() {
+                let text = format!("delete {}", entry.id);
+                let req = IngestRequest {
+                    text,
+                    source: Source::Cli,
+                };
+                match client
+                    .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                    .await
+                {
+                    Ok(_) => app.status = "deleted".to_string(),
+                    Err(e) => app.status = format!("error: {e}"),
+                }
+            }
+            app.delete_confirm = false;
+        }
+        KeyCode::Char('n') | KeyCode::Esc => {
+            app.delete_confirm = false;
+        }
+        _ => {}
+    }
+}
+
+async fn handle_edit_buffer(app: &mut App, key: crossterm::event::KeyEvent, client: &mut Client) {
+    match key.code {
+        KeyCode::Esc => {
+            app.edit_buffer = None;
+        }
+        KeyCode::Enter => {
+            if let (Some(entry), Some(buf)) = (&app.detail_entry, app.edit_buffer.take()) {
+                let text = format!("update {} -- {}", entry.id, buf);
+                let req = IngestRequest {
+                    text,
+                    source: Source::Cli,
+                };
+                match client
+                    .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                    .await
+                {
+                    Ok(braint_proto::IngestResponse::Committed { body, .. }) => {
+                        // Update the cached detail entry body.
+                        if let Some(e) = &mut app.detail_entry {
+                            e.body = body.clone();
+                        }
+                        app.status = "updated".to_string();
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        app.status = format!("error: {e}");
+                    }
+                }
+                app.edit_buffer = None;
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(buf) = &mut app.edit_buffer {
+                buf.pop();
+            }
+        }
+        KeyCode::Char(c) => {
+            if let Some(buf) = &mut app.edit_buffer {
+                buf.push(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn handle_tag_input(app: &mut App, key: crossterm::event::KeyEvent, client: &mut Client) {
+    match key.code {
+        KeyCode::Esc => {
+            app.tag_input = None;
+        }
+        KeyCode::Enter => {
+            if let (Some(entry), Some(input)) = (&app.detail_entry, app.tag_input.take()) {
+                let input = input.trim().to_string();
+                if !input.is_empty() {
+                    let text = format!("tag {} {}", entry.id, input);
+                    let req = IngestRequest {
+                        text,
+                        source: Source::Cli,
+                    };
+                    match client
+                        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                        .await
+                    {
+                        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
+                            app.status = format!("tagged: {}", &entry_id.to_string()[..8]);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            app.status = format!("error: {e}");
+                        }
+                    }
+                }
+            }
+            app.tag_input = None;
+        }
+        KeyCode::Backspace => {
+            if let Some(buf) = &mut app.tag_input {
+                buf.pop();
+            }
+        }
+        KeyCode::Char(c) => {
+            if let Some(buf) = &mut app.tag_input {
+                buf.push(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, client: &mut Client) {
+    let len = app.tag_remove_items.len();
+    match key.code {
+        KeyCode::Esc => {
+            app.tag_remove_active = false;
+            app.tag_remove_toggled.clear();
+        }
+        KeyCode::Char('j') | KeyCode::Down if len > 0 => {
+            app.tag_remove_cursor = (app.tag_remove_cursor + 1) % len;
+        }
+        KeyCode::Char('k') | KeyCode::Up if len > 0 => {
+            app.tag_remove_cursor = if app.tag_remove_cursor == 0 {
+                len - 1
+            } else {
+                app.tag_remove_cursor - 1
+            };
+        }
+        KeyCode::Char(' ') => {
+            let idx = app.tag_remove_cursor;
+            if app.tag_remove_toggled.contains(&idx) {
+                app.tag_remove_toggled.remove(&idx);
+            } else {
+                app.tag_remove_toggled.insert(idx);
+            }
+        }
+        KeyCode::Enter => {
+            if !app.tag_remove_toggled.is_empty() {
+                let toggled_tags: Vec<String> = app
+                    .tag_remove_toggled
+                    .iter()
+                    .filter_map(|&i| app.tag_remove_items.get(i).cloned())
+                    .collect();
+                if let Some(entry) = &app.detail_entry {
+                    let tags_str = toggled_tags.join(" ");
+                    let text = format!("untag {} {}", entry.id, tags_str);
+                    let req = IngestRequest {
+                        text,
+                        source: Source::Cli,
+                    };
+                    match client
+                        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                        .await
+                    {
+                        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
+                            app.status = format!("untagged: {}", &entry_id.to_string()[..8]);
+                            // Optimistically remove toggled tags from detail entry.
+                            if let Some(e) = &mut app.detail_entry {
+                                let toggled_set: std::collections::HashSet<String> =
+                                    toggled_tags.iter().cloned().collect();
+                                e.tags.principal.retain(|t| {
+                                    let key = format!("{}:{}", t.prefix(), t.value());
+                                    !toggled_set.contains(&key)
+                                });
+                                e.tags.free.retain(|f| {
+                                    let key = format!("#{f}");
+                                    !toggled_set.contains(&key)
+                                });
+                                app.tag_remove_items = App::build_tag_remove_items(e);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            app.status = format!("error: {e}");
+                        }
+                    }
+                }
+            }
+            app.tag_remove_active = false;
+            app.tag_remove_toggled.clear();
+        }
+        _ => {}
+    }
+}
+
+fn handle_tag_filter(app: &mut App, key: crossterm::event::KeyEvent) -> crate::error::Result<bool> {
+    match key.code {
+        KeyCode::Esc => {
+            app.mode = Mode::Normal;
+            app.tag_filter.clear();
+        }
+        KeyCode::Enter => {
+            app.mode = Mode::Normal;
+            // Keep tag_filter active as a persistent filter.
+        }
+        KeyCode::Backspace => {
+            app.tag_filter.pop();
+        }
+        KeyCode::Char(c) => {
+            app.tag_filter.push(c);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
+fn next_kind(kind: braint_proto::EntryKind) -> braint_proto::EntryKind {
+    match kind {
+        braint_proto::EntryKind::Idea => braint_proto::EntryKind::Todo,
+        braint_proto::EntryKind::Todo => braint_proto::EntryKind::Note,
+        braint_proto::EntryKind::Note => braint_proto::EntryKind::Capture,
+        braint_proto::EntryKind::Capture => braint_proto::EntryKind::Idea,
+    }
+}
+
+fn kind_str(kind: braint_proto::EntryKind) -> &'static str {
+    match kind {
+        braint_proto::EntryKind::Idea => "idea",
+        braint_proto::EntryKind::Todo => "todo",
+        braint_proto::EntryKind::Note => "note",
+        braint_proto::EntryKind::Capture => "capture",
+    }
+}
+
+async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
+    let (id, current_kind) = match &app.detail_entry {
+        Some(e) => (e.id, e.kind),
+        None => return,
+    };
+    let new_kind = next_kind(current_kind);
+    let text = format!("retype {} {}", id, kind_str(new_kind));
+    let req = IngestRequest {
+        text,
+        source: Source::Cli,
+    };
+    match client
+        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+        .await
+    {
+        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
+            app.status = format!("retyped: {}", &entry_id.to_string()[..8]);
+            if let Some(e) = &mut app.detail_entry {
+                e.kind = new_kind;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => {
+            app.status = format!("error: {e}");
+        }
+    }
 }
 
 async fn handle_command(
@@ -261,6 +651,35 @@ async fn run_lifecycle(app: &mut App, client: &mut Client, verb: &str) {
         Some(id) if !id.0.is_nil() => id,
         _ => {
             app.status = "no task selected".to_string();
+            return;
+        }
+    };
+    let text = format!("{verb} {id}");
+    let req = IngestRequest {
+        text,
+        source: Source::Cli,
+    };
+    match client
+        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+        .await
+    {
+        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
+            app.status = format!("{verb}: {}", &entry_id.to_string()[..8]);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            app.status = format!("error: {e}");
+        }
+    }
+}
+
+/// Send a lifecycle verb for the entry currently shown in the detail overlay.
+async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str) {
+    let entry_id = app.detail_entry.as_ref().map(|e| e.id);
+    let id = match entry_id {
+        Some(id) if !id.0.is_nil() => id,
+        _ => {
+            app.status = "no entry in detail".to_string();
             return;
         }
     };

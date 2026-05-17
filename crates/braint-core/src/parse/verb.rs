@@ -19,6 +19,9 @@ pub struct VerbInvocation {
     pub project: Option<ProjectId>,
     /// Structured and free tags parsed from header tokens.
     pub tags: TagSet,
+    /// Unrecognized header tokens collected when a `--` separator is present.
+    /// Used by CRUD verbs to pass an entry ID before the separator.
+    pub positional: Vec<String>,
 }
 
 /// Returns `true` if `verb` is a lifecycle mutation verb.
@@ -27,6 +30,16 @@ pub struct VerbInvocation {
 /// They share the same `kind: None` parse result as plugin extension verbs.
 pub fn is_lifecycle_verb(verb: &str) -> bool {
     matches!(verb, "done" | "cancel" | "block" | "unblock")
+}
+
+/// Returns `true` if `verb` is a CRUD verb.
+///
+/// CRUD verbs route to the crud handler, after lifecycle, before creation.
+pub fn is_crud_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "view" | "update" | "delete" | "tag" | "untag" | "retype"
+    )
 }
 
 /// Known prefix strings that prevent `for <next>` from consuming a project id.
@@ -39,6 +52,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "scope:",
     "repeat:",
     "type:",
+    "kind:",
     "tags:",
     "#",
 ];
@@ -98,6 +112,7 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
     let mut principal: Vec<PrincipalTag> = Vec::new();
     let mut free: Vec<String> = Vec::new();
     let mut body_accum: Vec<&str> = Vec::new();
+    let mut positional: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < header_tokens.len() {
@@ -136,6 +151,8 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
             principal.push(PrincipalTag::Repeat(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("type:") {
             principal.push(PrincipalTag::Type(val.to_string()));
+        } else if let Some(val) = tok.strip_prefix("kind:") {
+            principal.push(PrincipalTag::Kind(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("tags:") {
             for tag in val.split(',') {
                 let t = tag.trim();
@@ -150,7 +167,7 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
         } else {
             // unrecognized token
             if has_separator {
-                // silently drop
+                positional.push(tok.to_string());
             } else {
                 body_accum.push(tok);
             }
@@ -172,5 +189,6 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
         body,
         project,
         tags: TagSet { principal, free },
+        positional,
     })
 }

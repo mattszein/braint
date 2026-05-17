@@ -5,7 +5,7 @@
 
 pub mod verb;
 
-pub use verb::{VerbInvocation, is_lifecycle_verb, parse_verb};
+pub use verb::{VerbInvocation, is_crud_verb, is_lifecycle_verb, parse_verb};
 
 use crate::error::Result;
 use braint_proto::{DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock};
