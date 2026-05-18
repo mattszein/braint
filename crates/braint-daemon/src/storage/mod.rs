@@ -199,7 +199,7 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braint_proto::{DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock};
+    use braint_proto::{DeviceId, Entry, EntryChange, EntryId, EntryKind, HybridLogicalClock};
 
     fn test_entry() -> Entry {
         let device = DeviceId::generate();
@@ -310,5 +310,88 @@ mod tests {
         let storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
         let entries = storage.list(None).unwrap();
         assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn record_activity_and_list() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
+        let entry = test_entry();
+
+        storage.save(&entry).unwrap();
+        storage.record_activity(EntryChange::Created, &entry).unwrap();
+        storage.record_activity(EntryChange::Updated, &entry).unwrap();
+
+        // Simulate delete: record then remove from entries table.
+        storage.record_activity(EntryChange::Deleted, &entry).unwrap();
+        storage.delete(entry.id).unwrap();
+
+        let rows = storage.list_activity(10).unwrap();
+        assert_eq!(rows.len(), 3, "three activity rows");
+
+        // list_activity returns newest-first (seq DESC).
+        assert!(matches!(rows[0].change, EntryChange::Deleted));
+        assert!(matches!(rows[1].change, EntryChange::Updated));
+        assert!(matches!(rows[2].change, EntryChange::Created));
+
+        // entry_id survives deletion.
+        assert_eq!(rows[0].entry_id.0, entry.id.0);
+        assert_eq!(rows[0].kind, entry.kind);
+        assert!(!rows[0].body_preview.is_empty());
+    }
+
+    #[test]
+    fn list_activity_limit() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
+        let entry = test_entry();
+        storage.save(&entry).unwrap();
+
+        for _ in 0..5 {
+            storage.record_activity(EntryChange::Updated, &entry).unwrap();
+        }
+
+        let rows = storage.list_activity(3).unwrap();
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn record_activity_body_truncated_at_80() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
+        let device = DeviceId::generate();
+        let hlc = HybridLogicalClock { physical_ms: 1, logical: 0, device_id: device };
+        let long_body = "a".repeat(200);
+        let entry = Entry {
+            id: EntryId::generate(),
+            kind: EntryKind::Idea,
+            body: long_body,
+            created_at: hlc,
+            created_on_device: device,
+            last_modified_at: hlc,
+            last_modified_on_device: device,
+            project: None,
+            tags: Default::default(),
+        };
+        storage.save(&entry).unwrap();
+        storage.record_activity(EntryChange::Created, &entry).unwrap();
+
+        let rows = storage.list_activity(1).unwrap();
+        assert_eq!(rows[0].body_preview.len(), 80);
+    }
+
+    #[test]
+    fn last_activity_seq_returns_latest() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
+        assert!(storage.last_activity_seq().is_none(), "empty db returns None");
+
+        let entry = test_entry();
+        storage.save(&entry).unwrap();
+        storage.record_activity(EntryChange::Created, &entry).unwrap();
+        let seq1 = storage.last_activity_seq().unwrap();
+        storage.record_activity(EntryChange::Updated, &entry).unwrap();
+        let seq2 = storage.last_activity_seq().unwrap();
+        assert!(seq2 > seq1, "seq increases monotonically");
     }
 }

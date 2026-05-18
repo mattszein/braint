@@ -314,3 +314,43 @@ async fn untag_removes_principal_tag() {
         "priority:high should be removed"
     );
 }
+
+// ── project: in tag verb ───────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn tag_with_project_sets_project_field() {
+    let mut handle = common::spawn_test_daemon().await;
+    let id = ingest(&mut handle, "idea -- implement search").await;
+
+    // Assign project via the tag verb using `project:` prefix.
+    handle
+        .client
+        .send::<IngestRequest, IngestResponse>(
+            METHOD_INGEST,
+            &IngestRequest {
+                text: format!("tag {id} project:braint"),
+                source: Source::Cli,
+            },
+        )
+        .await
+        .expect("tag project");
+
+    let list_resp: ListResponse = handle
+        .client
+        .send(
+            METHOD_LIST,
+            &ListRequest {
+                filter: braint_proto::EntryFilter::default(),
+                limit: None,
+            },
+        )
+        .await
+        .expect("list");
+
+    let entry = list_resp.entries.iter().find(|e| e.id == id).expect("entry not found");
+    assert_eq!(
+        entry.project.as_ref().map(|p| p.0.as_str()),
+        Some("braint"),
+        "project field must be set by `tag <id> project:braint`"
+    );
+}

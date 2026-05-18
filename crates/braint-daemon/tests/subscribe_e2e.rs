@@ -2,9 +2,10 @@ mod common;
 
 use braint_client::Client;
 use braint_proto::{
-    EntryChange, EntryChangeNotification, EntryFilter, EntryKind, IngestRequest, IngestResponse,
-    JsonRpcNotification, METHOD_INGEST, METHOD_UNSUBSCRIBE, Source, SubscribeRequest,
-    SubscriptionId, SubscriptionTopic, UnsubscribeRequest, UnsubscribeResponse,
+    ActivityNotification, EntryChange, EntryChangeNotification, EntryFilter, EntryKind,
+    IngestRequest, IngestResponse, JsonRpcNotification, ListActivityRequest, ListActivityResponse,
+    METHOD_INGEST, METHOD_LIST_ACTIVITY, METHOD_NOTIFY_ACTIVITY, METHOD_UNSUBSCRIBE, Source,
+    SubscribeRequest, SubscriptionId, SubscriptionTopic, UnsubscribeRequest, UnsubscribeResponse,
 };
 use tokio::sync::mpsc;
 
@@ -184,4 +185,105 @@ async fn unsubscribe_stops_notifications() {
         second.is_none(),
         "client A must not receive notifications after unsubscribing"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 5. recent_activity_subscription_receives_activity_notification
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn recent_activity_subscription_receives_activity_notification() {
+    let handle = common::spawn_test_daemon().await;
+    let socket = handle.socket_path.to_str().unwrap();
+
+    // Client A: subscribe to RecentActivity topic.
+    let client_a = Client::connect(socket).await.unwrap();
+    let (_sub_id, mut activity_rx) = subscribe(
+        &client_a,
+        SubscriptionTopic::RecentActivity,
+        EntryFilter::default(),
+    )
+    .await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // Client B: ingest an idea.
+    let client_b = Client::connect(socket).await.unwrap();
+    let entry_id = ingest_cli(&client_b, "idea activity subscription test").await;
+
+    let bytes = recv_timeout(&mut activity_rx, 500)
+        .await
+        .expect("timed out waiting for activity notification");
+
+    let notif: JsonRpcNotification<ActivityNotification> =
+        serde_json::from_slice(&bytes).unwrap();
+
+    assert_eq!(notif.method, METHOD_NOTIFY_ACTIVITY);
+    assert_eq!(notif.params.entry_id, entry_id);
+    assert!(matches!(notif.params.change, EntryChange::Created));
+    assert!(!notif.params.body_preview.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// 6. scratch_subscription_does_not_receive_activity_notification
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn scratch_subscription_does_not_receive_activity_notification() {
+    let handle = common::spawn_test_daemon().await;
+    let socket = handle.socket_path.to_str().unwrap();
+
+    // Client A subscribes to Scratch — must NOT receive METHOD_NOTIFY_ACTIVITY frames.
+    let client_a = Client::connect(socket).await.unwrap();
+    let (_sub_id, mut scratch_rx) = subscribe(
+        &client_a,
+        SubscriptionTopic::Scratch,
+        EntryFilter::default(),
+    )
+    .await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let client_b = Client::connect(socket).await.unwrap();
+    ingest_cli(&client_b, "idea scratch isolation test").await;
+
+    let bytes = recv_timeout(&mut scratch_rx, 300)
+        .await
+        .expect("scratch subscriber must receive EntryChangeNotification");
+
+    // Must be an EntryChangeNotification, not an ActivityNotification.
+    let notif: JsonRpcNotification<EntryChangeNotification> =
+        serde_json::from_slice(&bytes).unwrap();
+    assert_ne!(notif.method, METHOD_NOTIFY_ACTIVITY);
+}
+
+// ---------------------------------------------------------------------------
+// 7. activity_delete_persists_in_list_activity
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn activity_delete_persists_in_list_activity() {
+    let mut handle = common::spawn_test_daemon().await;
+
+    let id = ingest_cli(&handle.client, "idea activity persist delete test").await;
+
+    // Delete the entry.
+    handle.client.send::<IngestRequest, IngestResponse>(
+        METHOD_INGEST,
+        &IngestRequest {
+            text: format!("delete {id}"),
+            source: Source::Cli,
+        },
+    ).await.unwrap();
+
+    // Small pause so the daemon finishes writing activity rows.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let resp: ListActivityResponse = handle
+        .client
+        .send(METHOD_LIST_ACTIVITY, &ListActivityRequest { limit: Some(50) })
+        .await
+        .unwrap();
+
+    let delete_row = resp.rows.iter().find(|r| {
+        r.entry_id == id && matches!(r.change, EntryChange::Deleted)
+    });
+    assert!(delete_row.is_some(), "delete activity row must survive entry deletion");
 }

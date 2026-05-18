@@ -481,6 +481,36 @@ After the initial load, subscriptions keep both panels live for new events.
 #### `SubscriptionTopic::RecentActivity` was a stub for two phases
 The `RecentActivity` variant has existed in the `SubscriptionTopic` enum since Phase 2. However, `SubscriptionManager::publish` never branched on it — it only checked `EntryFilter` match, so all topics were treated identically. Phase 4f wires `publish_activity` to actually emit `ActivityNotification` frames to `RecentActivity` subscribers. If you add a new `SubscriptionTopic` variant, verify it is actually routed in `subscription/mod.rs` before relying on it in client code.
 
+### Lessons from Phase 4e/4f
+
+Real gotchas and decisions from Phase 4e (TUI redesign) and Phase 4f (persistent activity log).
+
+#### TUI layout: 4-zone vertical split
+
+The inspector layout uses a fixed vertical split: `topbar(1) | body(Min(0)) | detail_strip(6) | footer(1)`. The body splits into `left 60% | right 40%`; the right half splits `today 50% / activity 50%`. Detail strip was increased from 4 to 6 rows when `Borders::ALL` replaced `Borders::TOP` — inner area stayed 4 lines. If you add content lines to the strip, increase the constraint first.
+
+#### Theme: active border = accent, no separate `border_active` field
+
+The `Theme` struct has no `border_active` field. Focused panels use `theme.accent` directly as their border color — same as the brand color. `theme.border_dim` is for unfocused panels only. The footer statusbar also uses `accent` as background color. Don't add a separate field for "highlighted" borders; use `accent` consistently.
+
+#### Subscription `NotifySender` changed to pre-serialised bytes
+
+Originally `NotifySender = mpsc::Sender<JsonRpcNotification<EntryChangeNotification>>`. After adding `ActivityNotification` as a second notification type (Phase 4f), the type was changed to `mpsc::Sender<Vec<u8>>` (pre-serialised). This avoids a generic channel type that would need to carry an enum. The forwarding task in `handler::subscribe` no longer calls `serde_json::to_vec` — the publisher does it. If you add a third notification type, the same channel works: just serialise before `try_send`.
+
+#### `project:` in the `tag` verb was not applied
+
+`handle_tag` in `handler/crud.rs` only applied `invocation.tags.principal` and `invocation.tags.free`. The `invocation.project` field was silently ignored — so `tag <id> project:rails` would succeed (200 OK) but leave the entry's project field unchanged. Fix: explicitly copy `invocation.project` onto the entry when present. Always check `VerbInvocation` fields you intend to use — unused fields fail silently.
+
+Corollary: the TUI `normalize_tag_input` must also recognise `project:` as a known prefix or it prepends `#` (turning `project:rails` into `#project:rails` before the verb even parses it). Keep `KNOWN_TAG_PREFIXES` in sync with what the core parser handles.
+
+#### Activity panel ordering: newest-first insertion vs. append
+
+`list_activity` returns rows `ORDER BY seq DESC` (newest at index 0). The TUI initial load iterates in reverse so oldest entries append first → newest lands at the visual top, consistent with live events that `insert(0)`. If you change the query order, also invert the iteration direction in `event_loop.rs`.
+
+#### `:q` not `q` for quit
+
+The TUI quit action was changed from bare `q` to `:q` / `:quit` (vim command mode). `q` is now a no-op in normal mode. Rationale: `q` was too easy to hit accidentally while typing in any text field that falls through to normal mode. Command mode (`:`) provides a clear intentional barrier. Any future "safe quit" / "quit with unsaved" logic should also live in `run_command`.
+
 ### Lessons from Phase 3
 
 Real gotchas from Phase 3 (Voxtype voice integration).
@@ -519,13 +549,24 @@ Voice transcription often attaches punctuation to the first word ("idea." or "to
 
 ## Subscription Model
 
-Subscriptions are one-way: the server pushes `JsonRpcNotification<EntryChangeNotification>` frames to subscribed clients. No request ID — per JSON-RPC 2.0 notification spec.
+Subscriptions are one-way push. No request ID — per JSON-RPC 2.0 notification spec.
 
-Server-side evaluation: the daemon evaluates `EntryFilter::matches` on every `publish()` call and only pushes to matching subscribers. Clients never receive entries they didn't ask for.
+Two subscription topics exist with distinct notification types:
 
-Each subscription maps `SubscriptionId → mpsc::Sender<JsonRpcNotification<EntryChangeNotification>>` in `SubscriptionManager`. Channel capacity is 1024. On `try_send` error (full channel), the entry is dropped for that subscriber — slow clients miss events but don't block the daemon.
+| Topic | Method constant | Notification type | When emitted |
+|-------|----------------|-------------------|--------------|
+| `Scratch` | `METHOD_NOTIFY_ENTRY_CHANGED` | `EntryChangeNotification` (carries full `Entry`) | Every entry create/update/delete |
+| `RecentActivity` | `METHOD_NOTIFY_ACTIVITY` | `ActivityNotification` (carries `seq`, `ts_ms`, `change`, `entry_id`, `kind`, `body_preview`) | Same events, but routed separately; survives entry deletion |
 
-Connection cleanup: `SubscriptionManager::unregister_connection(connection_id)` is called when a connection task exits, removing all subscriptions for that connection.
+`SubscriptionEntry` stores the `topic` field. `publish` routes only to `Scratch` subs; `publish_activity` routes only to `RecentActivity` subs. They never cross-deliver.
+
+Internal sender type is `mpsc::Sender<Vec<u8>>` (pre-serialised bytes). The forwarding task in `handler::subscribe` just moves bytes to the connection writer — no re-serialisation in the hot path.
+
+Channel capacity is 1024. On `try_send` error (full channel), the notification is silently dropped for that subscriber — slow clients miss events but never block the daemon.
+
+Connection cleanup: `SubscriptionManager::unregister_connection(connection_id)` removes all subscriptions for the connection on disconnect.
+
+`DaemonState::commit_change` is the single call site that combines: `Storage::record_activity` → `subs.publish` → `subs.publish_activity`. All handler paths (ingest, confirm, mutate, crud) use this helper — never call `subs.publish` directly.
 
 ---
 
@@ -540,6 +581,7 @@ Debt items discovered during implementation, scheduled for cleanup. Update phase
 | 3 | **Structured error taxonomy** | ~~2~~ resolved in Phase 2 | Daemon errors are generic strings. CLI can't distinguish "disk full" from "bad parse." Need JSON-RPC error code ranges mapped to daemon error variants. | `error_codes.rs` added canonical constants; CLI output mode handles structured output. |
 | 4 | **Socket graceful shutdown** | ~~2~~ resolved in Phase 2 | Daemon deletes stale socket on startup but doesn't catch `SIGTERM`/`SIGINT` to clean up on exit. | `ctrl_c` handler added in `server::run`. |
 | 5 | **Connection concurrency** | ~~2~~ resolved in Phase 2 | Phase 1 handles one connection at a time. Phase 2 TUI + CLI simultaneous use requires per-connection tasks + `Arc<Mutex<Storage>>`. | Per-connection tasks + `Arc<Mutex<Storage>>` implemented. |
+| 6 | **No transaction wrapping entry + activity writes** | Phase 5+ | `Storage::save/update/delete` and `Storage::record_activity` are separate `conn.execute` calls. A crash between them leaves the entry committed but activity row missing. | Acceptable at single-user scale; add `conn.transaction()` when introducing batch operations or sync. |
 
 ---
 
