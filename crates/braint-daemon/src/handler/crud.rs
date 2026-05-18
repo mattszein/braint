@@ -138,7 +138,7 @@ async fn handle_update(
         .await
         .update(&entry)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-    state.subs.publish(EntryChange::Updated, &entry).await;
+    state.commit_change(EntryChange::Updated, &entry).await;
 
     Ok(IngestResponse::Committed {
         entry_id,
@@ -185,7 +185,7 @@ async fn handle_retype(
         .await
         .update(&entry)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-    state.subs.publish(EntryChange::Updated, &entry).await;
+    state.commit_change(EntryChange::Updated, &entry).await;
 
     Ok(IngestResponse::Committed {
         entry_id,
@@ -217,7 +217,7 @@ async fn handle_delete(
         .await
         .delete(id)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-    state.subs.publish(EntryChange::Deleted, &entry).await;
+    state.commit_change(EntryChange::Deleted, &entry).await;
 
     Ok(IngestResponse::Committed {
         entry_id,
@@ -251,6 +251,10 @@ async fn handle_tag(
             entry.tags.free.push(new_free.clone());
         }
     }
+    // Apply project assignment if provided.
+    if invocation.project.is_some() {
+        entry.project = invocation.project;
+    }
 
     let hlc = state.clock.now();
     entry.last_modified_at = hlc;
@@ -266,7 +270,7 @@ async fn handle_tag(
         .await
         .update(&entry)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-    state.subs.publish(EntryChange::Updated, &entry).await;
+    state.commit_change(EntryChange::Updated, &entry).await;
 
     Ok(IngestResponse::Committed {
         entry_id,
@@ -314,7 +318,7 @@ async fn handle_untag(
         .await
         .update(&entry)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-    state.subs.publish(EntryChange::Updated, &entry).await;
+    state.commit_change(EntryChange::Updated, &entry).await;
 
     Ok(IngestResponse::Committed {
         entry_id,

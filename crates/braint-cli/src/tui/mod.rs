@@ -3,6 +3,7 @@
 mod app;
 mod event_loop;
 pub mod panels;
+pub mod theme;
 
 use braint_client::Client;
 use crossterm::{

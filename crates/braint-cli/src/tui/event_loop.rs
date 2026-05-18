@@ -1,24 +1,20 @@
 //! Event loop: multiplexes crossterm keyboard events and subscription notifications.
 
-use super::app::{App, AppView, Mode};
+use std::time::Duration;
+
+use super::app::{App, AppView, Mode, PanelFocus};
 use braint_client::Client;
 use braint_core::parse_verb;
 use braint_proto::{
-    EntryChangeNotification, EntryFilter, EntryKind, IngestRequest, JsonRpcNotification,
-    ListRequest, ListResponse, METHOD_INGEST, METHOD_LIST, Source, SubscribeRequest,
-    SubscriptionTopic,
+    ActivityNotification, EntryChangeNotification, EntryFilter, EntryKind, IngestRequest,
+    JsonRpcNotification, ListActivityRequest, ListActivityResponse, ListRequest, ListResponse,
+    METHOD_INGEST, METHOD_LIST, METHOD_LIST_ACTIVITY, METHOD_NOTIFY_ACTIVITY, Source,
+    SubscribeRequest, SubscriptionTopic,
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
 use futures::StreamExt;
 use ratatui::{Terminal, backend::Backend};
 
-fn today_start_ms() -> u64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    (now - now % 86400) * 1000
-}
 
 pub async fn run<B: Backend>(
     terminal: &mut Terminal<B>,
@@ -26,8 +22,7 @@ pub async fn run<B: Backend>(
 ) -> crate::error::Result<()> {
     let mut app = App::new();
 
-    // Subscription 1: all entries — feeds scratch + activity panels.
-    // Single subscription avoids duplicate-notification bug (Phase 2 lesson).
+    // Subscription 1: all entries (Scratch topic) — feeds scratch panel + scratch events.
     let (_sub_id, mut events_rx) = client
         .subscribe(&SubscribeRequest {
             topic: SubscriptionTopic::Scratch,
@@ -36,10 +31,10 @@ pub async fn run<B: Backend>(
         .await
         .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
-    // Subscription 2: todos only — feeds shared task cache (both Tasks sub-panels).
+    // Subscription 2: todos only (Scratch topic) — feeds task cache.
     let (_tasks_sub_id, mut tasks_rx) = client
         .subscribe(&SubscribeRequest {
-            topic: SubscriptionTopic::RecentActivity,
+            topic: SubscriptionTopic::Scratch,
             filter: EntryFilter {
                 kind: Some(EntryKind::Todo),
                 ..Default::default()
@@ -48,7 +43,16 @@ pub async fn run<B: Backend>(
         .await
         .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
-    // Initial snapshot: all entries for scratch (newest at top).
+    // Subscription 3: activity log (RecentActivity topic) — feeds activity panel.
+    let (_activity_sub_id, mut activity_rx) = client
+        .subscribe(&SubscribeRequest {
+            topic: SubscriptionTopic::RecentActivity,
+            filter: EntryFilter::default(),
+        })
+        .await
+        .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
+
+    // Initial snapshot: all entries for scratch panel.
     if let Ok(resp) = client
         .send::<ListRequest, ListResponse>(
             METHOD_LIST,
@@ -62,25 +66,22 @@ pub async fn run<B: Backend>(
         for entry in resp.entries.into_iter().rev() {
             app.scratch.push(entry);
         }
+        if !app.scratch.entries.is_empty() {
+            app.scratch.list_state.select(Some(0));
+        }
     }
 
-    // Initial snapshot: today's entries for activity panel.
+    // Initial snapshot: last 100 activity rows (oldest first so newest ends at top after push).
     if let Ok(resp) = client
-        .send::<ListRequest, ListResponse>(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    since_ms: Some(today_start_ms()),
-                    ..Default::default()
-                },
-                limit: Some(200),
-            },
+        .send::<ListActivityRequest, ListActivityResponse>(
+            METHOD_LIST_ACTIVITY,
+            &ListActivityRequest { limit: Some(100) },
         )
         .await
     {
-        for entry in resp.entries.into_iter().rev() {
-            app.activity
-                .push(&entry, braint_proto::EntryChange::Created);
+        // list_activity returns newest-first; reverse so oldest appends first → newest at index 0.
+        for row in resp.rows.into_iter().rev() {
+            app.activity.push_notification(&row, false);
         }
     }
 
@@ -108,6 +109,7 @@ pub async fn run<B: Backend>(
         .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
     let mut event_stream = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(150));
 
     loop {
         tokio::select! {
@@ -124,20 +126,31 @@ pub async fn run<B: Backend>(
                 }
                 terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
-            // General subscription: updates scratch + activity.
             Some(bytes) = events_rx.recv() => {
                 if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<EntryChangeNotification>>(&bytes) {
                     app.scratch.on_change(notif.params.change, notif.params.entry.clone());
-                    app.activity.push(&notif.params.entry, notif.params.change);
                 }
                 terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
-            // Tasks subscription: updates shared task cache only.
             Some(bytes) = tasks_rx.recv() => {
                 if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<EntryChangeNotification>>(&bytes) {
                     app.tasks.on_change(notif.params.change, notif.params.entry);
                 }
                 terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
+            }
+            Some(bytes) = activity_rx.recv() => {
+                if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<ActivityNotification>>(&bytes) {
+                    if notif.method == METHOD_NOTIFY_ACTIVITY {
+                        app.activity.push_notification(&notif.params, true);
+                    }
+                }
+                terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
+            }
+            _ = tick.tick() => {
+                if !app.daemon_ok {
+                    app.throbber_state.calc_next();
+                    terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
+                }
             }
         }
     }
@@ -151,32 +164,32 @@ async fn handle_key(
     key: crossterm::event::KeyEvent,
     client: &mut Client,
 ) -> crate::error::Result<bool> {
-    // Priority 1: tag-add input active (inside detail overlay).
+    // Priority 1: tag-add input active.
     if app.tag_input.is_some() {
         handle_tag_input(app, key, client).await;
         return Ok(false);
     }
-    // Priority 2: tag-remove selection active (inside detail overlay).
+    // Priority 2: tag-remove selection active.
     if app.tag_remove_active {
         handle_tag_remove(app, key, client).await;
         return Ok(false);
     }
-    // Priority 3: body edit buffer active (inside detail overlay).
+    // Priority 3: body edit buffer active.
     if app.edit_buffer.is_some() {
         handle_edit_buffer(app, key, client).await;
         return Ok(false);
     }
-    // Priority 4: delete confirm prompt (inside detail overlay).
+    // Priority 4: delete confirm prompt.
     if app.delete_confirm {
         handle_delete_confirm(app, key, client).await;
         return Ok(false);
     }
     // Priority 5: detail overlay active.
     if app.detail_entry.is_some() {
-        let _ = handle_detail(app, key, client).await;
+        handle_detail(app, key, client).await?;
         return Ok(false);
     }
-    // Priority 6: mode-based dispatch.
+    // Priority 6: mode dispatch.
     match app.mode {
         Mode::Normal => handle_normal(app, key, client).await,
         Mode::Help => {
@@ -199,9 +212,8 @@ async fn handle_normal(
     key: crossterm::event::KeyEvent,
     client: &mut Client,
 ) -> crate::error::Result<bool> {
-    // Global keys work in both views.
+    // Global keys — work in all views/panels.
     match key.code {
-        KeyCode::Char('q') => return Ok(true),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             return Ok(true);
         }
@@ -224,61 +236,159 @@ async fn handle_normal(
             app.tag_filter.clear();
             return Ok(false);
         }
+        KeyCode::Char('t') => {
+            app.view = match app.view {
+                AppView::Inspector => AppView::Tasks,
+                AppView::Tasks => AppView::Inspector,
+            };
+            return Ok(false);
+        }
         _ => {}
     }
 
-    match app.view {
-        AppView::Scratch => match key.code {
-            KeyCode::Char('j') | KeyCode::Down => app.scratch.next(),
-            KeyCode::Char('k') | KeyCode::Up => app.scratch.prev(),
-            KeyCode::Char('t') => app.view = AppView::Tasks,
-            KeyCode::Char('f') => app.kind_filter = app.kind_filter.next(),
+    // Tasks full-screen view.
+    if app.view == AppView::Tasks {
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => app.tasks.nav_next_all(),
+            KeyCode::Char('k') | KeyCode::Up => app.tasks.nav_prev_all(),
+            KeyCode::Char('s') => {
+                app.tasks.status_filter = app.tasks.status_filter.next();
+            }
+            KeyCode::Char('d') => run_lifecycle_tasks(app, client, "done").await,
+            KeyCode::Char('c') => run_lifecycle_tasks(app, client, "cancel").await,
+            KeyCode::Char('b') => run_lifecycle_tasks(app, client, "block").await,
             KeyCode::Enter => {
-                if let Some(entry) = app.scratch.selected_entry() {
+                if let Some(entry) = app.tasks.all_selected_entry() {
                     app.detail_entry = Some(entry.clone());
                     app.delete_confirm = false;
                     app.edit_buffer = None;
                 }
             }
             _ => {}
-        },
-        AppView::Tasks => {
+        }
+        return Ok(false);
+    }
+
+    // Inspector view — panel navigation via Ctrl+h/l/j/k.
+    match key.code {
+        KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.panel_focus = PanelFocus::Left;
+            app.ensure_selection();
+            return Ok(false);
+        }
+        KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.panel_focus = PanelFocus::Today;
+            app.ensure_selection();
+            return Ok(false);
+        }
+        KeyCode::Char('j')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && app.panel_focus == PanelFocus::Today =>
+        {
+            app.panel_focus = PanelFocus::Activity;
+            return Ok(false);
+        }
+        KeyCode::Char('k')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && app.panel_focus == PanelFocus::Activity =>
+        {
+            app.panel_focus = PanelFocus::Today;
+            app.ensure_selection();
+            return Ok(false);
+        }
+        _ => {}
+    }
+
+    // Inspector view — per-panel dispatch.
+    match app.panel_focus {
+        PanelFocus::Left => {
             match key.code {
-                KeyCode::Esc => {
-                    app.view = AppView::Scratch;
+                KeyCode::Char('j') | KeyCode::Down => {
+                    let count = app.left_panel_visible_count();
+                    app.scratch.next_filtered(count);
                 }
-                KeyCode::Char('j') | KeyCode::Down => app.tasks.nav_next(),
-                KeyCode::Char('k') | KeyCode::Up => app.tasks.nav_prev(),
-                KeyCode::Tab => app.tasks.toggle_focus(),
-                KeyCode::Char('s') => {
-                    app.tasks.status_filter = app.tasks.status_filter.next();
+                KeyCode::Char('k') | KeyCode::Up => {
+                    let count = app.left_panel_visible_count();
+                    app.scratch.prev_filtered(count);
                 }
+                KeyCode::Char(']') | KeyCode::Tab => app.next_inspector_tab(),
+                KeyCode::Char('[') | KeyCode::BackTab => app.prev_inspector_tab(),
                 KeyCode::Char('d') => {
-                    run_lifecycle(app, client, "done").await;
+                    if left_cursor_is_todo(app) {
+                        run_lifecycle_left(app, client, "done").await;
+                    }
                 }
                 KeyCode::Char('c') => {
-                    run_lifecycle(app, client, "cancel").await;
+                    if left_cursor_is_todo(app) {
+                        run_lifecycle_left(app, client, "cancel").await;
+                    }
                 }
                 KeyCode::Char('b') => {
-                    run_lifecycle(app, client, "block").await;
-                }
-                KeyCode::Char('t') => {
-                    // pressing t again goes back to scratch
-                    app.view = AppView::Scratch;
+                    if left_cursor_is_todo(app) {
+                        run_lifecycle_left(app, client, "block").await;
+                    }
                 }
                 KeyCode::Enter => {
-                    if let Some(entry) = app.tasks.selected_entry() {
+                    let entry = {
+                        let visible = app.left_panel_entries();
+                        app.scratch
+                            .list_state
+                            .selected()
+                            .and_then(|i| visible.get(i).copied())
+                            .cloned()
+                    };
+                    if let Some(e) = entry {
+                        app.detail_entry = Some(e);
+                        app.delete_confirm = false;
+                        app.edit_buffer = None;
+                    }
+                }
+                KeyCode::Esc => {
+                    app.search_query.clear();
+                    app.tag_filter.clear();
+                }
+                _ => {}
+            }
+        }
+        PanelFocus::Today => {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => app.tasks.nav_next_today(),
+                KeyCode::Char('k') | KeyCode::Up => app.tasks.nav_prev_today(),
+                KeyCode::Char('d') => run_lifecycle_today(app, client, "done").await,
+                KeyCode::Char('c') => run_lifecycle_today(app, client, "cancel").await,
+                KeyCode::Char('b') => run_lifecycle_today(app, client, "block").await,
+                KeyCode::Enter => {
+                    if let Some(entry) = app.tasks.today_selected_entry() {
                         app.detail_entry = Some(entry.clone());
                         app.delete_confirm = false;
                         app.edit_buffer = None;
                     }
                 }
+                KeyCode::Esc => app.panel_focus = PanelFocus::Left,
+                _ => {}
+            }
+        }
+        PanelFocus::Activity => {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => app.activity.scroll_down(),
+                KeyCode::Char('k') | KeyCode::Up => app.activity.scroll_up(),
+                KeyCode::Esc => app.panel_focus = PanelFocus::Left,
                 _ => {}
             }
         }
     }
 
     Ok(false)
+}
+
+fn left_cursor_is_todo(app: &App) -> bool {
+    let visible = app.left_panel_entries();
+    app.scratch
+        .list_state
+        .selected()
+        .and_then(|i| visible.get(i).copied())
+        .map(|e| e.kind == EntryKind::Todo)
+        .unwrap_or(false)
 }
 
 fn handle_search(app: &mut App, key: crossterm::event::KeyEvent) -> crate::error::Result<bool> {
@@ -289,7 +399,6 @@ fn handle_search(app: &mut App, key: crossterm::event::KeyEvent) -> crate::error
         }
         KeyCode::Enter => {
             app.mode = Mode::Normal;
-            // Keep search_query active as a persistent filter.
         }
         KeyCode::Backspace => {
             app.search_query.pop();
@@ -402,7 +511,6 @@ async fn handle_edit_buffer(app: &mut App, key: crossterm::event::KeyEvent, clie
                     .await
                 {
                     Ok(braint_proto::IngestResponse::Committed { body, .. }) => {
-                        // Update the cached detail entry body.
                         if let Some(e) = &mut app.detail_entry {
                             e.body = body.clone();
                         }
@@ -430,17 +538,9 @@ async fn handle_edit_buffer(app: &mut App, key: crossterm::event::KeyEvent, clie
     }
 }
 
-/// Normalize free-text tag input: plain words → `#word`, recognized prefixes/# kept as-is.
 fn normalize_tag_input(raw: &str) -> String {
     const KNOWN_TAG_PREFIXES: &[&str] = &[
-        "status:",
-        "priority:",
-        "when:",
-        "due:",
-        "scope:",
-        "repeat:",
-        "type:",
-        "kind:",
+        "status:", "priority:", "when:", "due:", "scope:", "repeat:", "type:", "kind:", "project:",
     ];
     raw.split_whitespace()
         .map(|tok| {
@@ -477,7 +577,6 @@ async fn handle_tag_input(app: &mut App, key: crossterm::event::KeyEvent, client
                     {
                         Ok(braint_proto::IngestResponse::Committed { entry_id: eid, .. }) => {
                             app.status = format!("tagged: {}", &eid.to_string()[..8]);
-                            // Optimistically apply tags to detail_entry so overlay is live.
                             if let (Ok(inv), Some(e)) =
                                 (parse_verb(&text), app.detail_entry.as_mut())
                             {
@@ -490,6 +589,9 @@ async fn handle_tag_input(app: &mut App, key: crossterm::event::KeyEvent, client
                                     if !e.tags.free.contains(new_free) {
                                         e.tags.free.push(new_free.clone());
                                     }
+                                }
+                                if inv.project.is_some() {
+                                    e.project = inv.project;
                                 }
                             }
                         }
@@ -551,28 +653,20 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                 if let Some(entry) = &app.detail_entry {
                     let tags_str = toggled_tags.join(" ");
                     let text = format!("untag {} {}", entry.id, tags_str);
-                    let req = IngestRequest {
-                        text,
-                        source: Source::Cli,
-                    };
+                    let req = IngestRequest { text, source: Source::Cli };
                     match client
                         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
                         .await
                     {
                         Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
                             app.status = format!("untagged: {}", &entry_id.to_string()[..8]);
-                            // Optimistically remove toggled tags from detail entry.
                             if let Some(e) = &mut app.detail_entry {
                                 let toggled_set: std::collections::HashSet<String> =
                                     toggled_tags.iter().cloned().collect();
                                 e.tags.principal.retain(|t| {
-                                    let key = format!("{}:{}", t.prefix(), t.value());
-                                    !toggled_set.contains(&key)
+                                    !toggled_set.contains(&format!("{}:{}", t.prefix(), t.value()))
                                 });
-                                e.tags.free.retain(|f| {
-                                    let key = format!("#{f}");
-                                    !toggled_set.contains(&key)
-                                });
+                                e.tags.free.retain(|f| !toggled_set.contains(&format!("#{f}")));
                                 app.tag_remove_items = App::build_tag_remove_items(e);
                             }
                         }
@@ -598,7 +692,6 @@ fn handle_tag_filter(app: &mut App, key: crossterm::event::KeyEvent) -> crate::e
         }
         KeyCode::Enter => {
             app.mode = Mode::Normal;
-            // Keep tag_filter active as a persistent filter.
         }
         KeyCode::Backspace => {
             app.tag_filter.pop();
@@ -636,10 +729,7 @@ async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
     };
     let new_kind = next_kind(current_kind);
     let text = format!("retype {} {}", id, kind_str(new_kind));
-    let req = IngestRequest {
-        text,
-        source: Source::Cli,
-    };
+    let req = IngestRequest { text, source: Source::Cli };
     match client
         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
         .await
@@ -672,7 +762,9 @@ async fn handle_command(
             app.command.clear();
             app.mode = Mode::Normal;
             if !cmd.is_empty() {
-                run_command(app, client, &cmd).await;
+                if run_command(app, client, &cmd).await {
+                    return Ok(true);
+                }
             }
         }
         KeyCode::Backspace => {
@@ -686,9 +778,9 @@ async fn handle_command(
     Ok(false)
 }
 
-/// Send a lifecycle verb for the currently selected task in the Tasks view.
-async fn run_lifecycle(app: &mut App, client: &mut Client, verb: &str) {
-    let entry_id = app.tasks.selected_entry().map(|e| e.id);
+/// Lifecycle verb on the Tasks full-screen list selection.
+async fn run_lifecycle_tasks(app: &mut App, client: &mut Client, verb: &str) {
+    let entry_id = app.tasks.all_selected_entry().map(|e| e.id);
     let id = match entry_id {
         Some(id) if !id.0.is_nil() => id,
         _ => {
@@ -696,26 +788,43 @@ async fn run_lifecycle(app: &mut App, client: &mut Client, verb: &str) {
             return;
         }
     };
-    let text = format!("{verb} {id}");
-    let req = IngestRequest {
-        text,
-        source: Source::Cli,
-    };
-    match client
-        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
-        .await
-    {
-        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-            app.status = format!("{verb}: {}", &entry_id.to_string()[..8]);
-        }
-        Ok(_) => {}
-        Err(e) => {
-            app.status = format!("error: {e}");
-        }
-    }
+    send_lifecycle(app, client, verb, id).await;
 }
 
-/// Send a lifecycle verb for the entry currently shown in the detail overlay.
+/// Lifecycle verb on the Today panel selection (Inspector view).
+async fn run_lifecycle_today(app: &mut App, client: &mut Client, verb: &str) {
+    let entry_id = app.tasks.today_selected_entry().map(|e| e.id);
+    let id = match entry_id {
+        Some(id) if !id.0.is_nil() => id,
+        _ => {
+            app.status = "no task selected".to_string();
+            return;
+        }
+    };
+    send_lifecycle(app, client, verb, id).await;
+}
+
+/// Lifecycle verb on the Left panel selection (Inspector view, Todo entries only).
+async fn run_lifecycle_left(app: &mut App, client: &mut Client, verb: &str) {
+    let entry_id = {
+        let visible = app.left_panel_entries();
+        app.scratch
+            .list_state
+            .selected()
+            .and_then(|i| visible.get(i).copied())
+            .map(|e| e.id)
+    };
+    let id = match entry_id {
+        Some(id) if !id.0.is_nil() => id,
+        _ => {
+            app.status = "no entry selected".to_string();
+            return;
+        }
+    };
+    send_lifecycle(app, client, verb, id).await;
+}
+
+/// Lifecycle verb on the entry currently shown in the detail overlay.
 async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str) {
     let entry_id = app.detail_entry.as_ref().map(|e| e.id);
     let id = match entry_id {
@@ -725,11 +834,17 @@ async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str)
             return;
         }
     };
+    send_lifecycle(app, client, verb, id).await;
+}
+
+async fn send_lifecycle(
+    app: &mut App,
+    client: &mut Client,
+    verb: &str,
+    id: braint_proto::EntryId,
+) {
     let text = format!("{verb} {id}");
-    let req = IngestRequest {
-        text,
-        source: Source::Cli,
-    };
+    let req = IngestRequest { text, source: Source::Cli };
     match client
         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
         .await
@@ -744,7 +859,10 @@ async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str)
     }
 }
 
-async fn run_command(app: &mut App, client: &mut Client, cmd: &str) {
+async fn run_command(app: &mut App, client: &mut Client, cmd: &str) -> bool {
+    if cmd == "q" || cmd == "quit" {
+        return true;
+    }
     match parse_verb(cmd) {
         Err(e) => {
             app.status = format!("error: {e}");
@@ -770,4 +888,5 @@ async fn run_command(app: &mut App, client: &mut Client, cmd: &str) {
             }
         }
     }
+    false
 }

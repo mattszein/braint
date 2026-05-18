@@ -1,5 +1,3 @@
-//! App state and rendering.
-
 use std::collections::HashSet;
 
 use braint_proto::{Entry, EntryChange, EntryKind, PrincipalTag};
@@ -8,8 +6,11 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs},
 };
+use throbber_widgets_tui::{Throbber, ThrobberState};
+
+use super::theme::{self, Theme, VIOLET};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -20,65 +21,20 @@ pub enum Mode {
     TagFilter,
 }
 
-/// Top-level view — which panel layout is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
-    /// Default: Scratch + Recent Activity.
-    Scratch,
-    /// Tasks: Today tasks + All tasks.
+    Inspector,
     Tasks,
 }
 
-/// Which sub-panel has keyboard focus in the Tasks view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskFocus {
+pub enum PanelFocus {
+    Left,
     Today,
-    All,
+    Activity,
 }
 
-/// Kind filter for the Scratch panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KindFilter {
-    All,
-    Idea,
-    Todo,
-    Note,
-    Capture,
-}
-
-impl KindFilter {
-    pub fn next(self) -> Self {
-        match self {
-            Self::All => Self::Idea,
-            Self::Idea => Self::Todo,
-            Self::Todo => Self::Note,
-            Self::Note => Self::Capture,
-            Self::Capture => Self::All,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Idea => "idea",
-            Self::Todo => "todo",
-            Self::Note => "note",
-            Self::Capture => "capture",
-        }
-    }
-
-    pub fn matches(self, entry: &Entry) -> bool {
-        match self {
-            Self::All => true,
-            Self::Idea => matches!(entry.kind, EntryKind::Idea),
-            Self::Todo => matches!(entry.kind, EntryKind::Todo),
-            Self::Note => matches!(entry.kind, EntryKind::Note),
-            Self::Capture => matches!(entry.kind, EntryKind::Capture),
-        }
-    }
-}
-
-/// Status filter for the Tasks All panel.
+/// Status filter for the Tasks full-screen view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFilter {
     Open,
@@ -110,18 +66,7 @@ impl StatusFilter {
     }
 
     pub fn matches(self, entry: &Entry) -> bool {
-        let status = entry
-            .tags
-            .principal
-            .iter()
-            .find_map(|t| {
-                if let PrincipalTag::Status(s) = t {
-                    Some(s.as_str())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or("open");
+        let status = entry_status(entry);
         match self {
             Self::All => true,
             Self::Open => status == "open",
@@ -169,73 +114,86 @@ impl ScratchPanel {
         }
     }
 
-    pub fn next(&mut self) {
-        let len = self.entries.len();
-        if len == 0 {
+    pub fn next_filtered(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let i = self.list_state.selected().map(|i| (i + 1) % count).unwrap_or(0);
+        self.list_state.select(Some(i));
+    }
+
+    pub fn prev_filtered(&mut self, count: usize) {
+        if count == 0 {
             return;
         }
         let i = self
             .list_state
             .selected()
-            .map(|i| (i + 1) % len)
+            .map(|i| if i == 0 { count - 1 } else { i - 1 })
             .unwrap_or(0);
         self.list_state.select(Some(i));
-    }
-
-    pub fn prev(&mut self) {
-        let len = self.entries.len();
-        if len == 0 {
-            return;
-        }
-        let i = self
-            .list_state
-            .selected()
-            .map(|i| if i == 0 { len - 1 } else { i - 1 })
-            .unwrap_or(0);
-        self.list_state.select(Some(i));
-    }
-
-    pub fn selected_entry(&self) -> Option<&Entry> {
-        self.list_state.selected().and_then(|i| self.entries.get(i))
     }
 }
 
 pub struct ActivityPanel {
-    pub lines: Vec<String>,
+    pub lines: Vec<(String, Color)>,
+    pub scroll: usize,
+}
+
+impl Default for ActivityPanel {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ActivityPanel {
     pub fn new() -> Self {
-        Self { lines: Vec::new() }
+        Self {
+            lines: Vec::new(),
+            scroll: 0,
+        }
     }
 
-    pub fn push(&mut self, entry: &Entry, change: EntryChange) {
-        let verb = match entry.kind {
+    pub fn push_notification(&mut self, n: &braint_proto::ActivityNotification, prepend: bool) {
+        let kind_str = match n.kind {
             EntryKind::Idea | EntryKind::Capture => "idea",
             EntryKind::Todo => "todo",
             EntryKind::Note => "note",
         };
-        let action = match change {
-            EntryChange::Created => "+",
-            EntryChange::Updated => "~",
-            EntryChange::Deleted => "-",
+        let (action, color) = match n.change {
+            braint_proto::EntryChange::Created => ("+", Color::Green),
+            braint_proto::EntryChange::Updated => ("~", Color::Yellow),
+            braint_proto::EntryChange::Deleted => ("-", Color::Red),
         };
-        let preview = if entry.body.len() > 50 {
-            format!("{}…", &entry.body[..50])
+        let id_short = n.entry_id.to_string();
+        let id_short = &id_short[..8];
+        let line = format!("{action} [{kind_str}] {}  {id_short}", n.body_preview);
+        if prepend {
+            self.lines.insert(0, (line, color));
         } else {
-            entry.body.clone()
-        };
-        self.lines.insert(0, format!("{action} [{verb}] {preview}"));
+            self.lines.push((line, color));
+        }
         self.lines.truncate(200);
+        if prepend && self.scroll > 0 {
+            self.scroll = self.scroll.saturating_add(1).min(self.lines.len() - 1);
+        }
+    }
+
+    pub fn scroll_down(&mut self) {
+        if self.scroll + 1 < self.lines.len() {
+            self.scroll += 1;
+        }
+    }
+
+    pub fn scroll_up(&mut self) {
+        self.scroll = self.scroll.saturating_sub(1);
     }
 }
 
-/// Shared task cache — all todos, single subscription, filtered at render time.
 pub struct TasksPanel {
     pub entries: Vec<Entry>,
     pub today_state: ListState,
     pub all_state: ListState,
-    pub focus: TaskFocus,
     pub status_filter: StatusFilter,
 }
 
@@ -251,7 +209,6 @@ impl TasksPanel {
             entries: Vec::new(),
             today_state: ListState::default(),
             all_state: ListState::default(),
-            focus: TaskFocus::Today,
             status_filter: StatusFilter::Open,
         }
     }
@@ -272,19 +229,11 @@ impl TasksPanel {
         }
     }
 
-    /// Todos that are open (or have no status) and tagged when:today.
     pub fn today_entries(&self) -> Vec<&Entry> {
         self.entries
             .iter()
             .filter(|e| {
-                let status = e.tags.principal.iter().find_map(|t| {
-                    if let PrincipalTag::Status(s) = t {
-                        Some(s.as_str())
-                    } else {
-                        None
-                    }
-                });
-                let is_open = status.map(|s| s == "open").unwrap_or(true);
+                let is_open = entry_status(e) == "open";
                 let when_today = e
                     .tags
                     .principal
@@ -295,7 +244,6 @@ impl TasksPanel {
             .collect()
     }
 
-    /// Todos filtered by status_filter (for the All panel).
     pub fn filtered_entries(&self) -> Vec<&Entry> {
         self.entries
             .iter()
@@ -303,119 +251,89 @@ impl TasksPanel {
             .collect()
     }
 
-    pub fn selected_entry(&self) -> Option<&Entry> {
-        match self.focus {
-            TaskFocus::Today => {
-                let today = self.today_entries();
-                self.today_state
-                    .selected()
-                    .and_then(|i| today.get(i).copied())
-            }
-            TaskFocus::All => {
-                let filtered = self.filtered_entries();
-                self.all_state
-                    .selected()
-                    .and_then(|i| filtered.get(i).copied())
-            }
-        }
+    pub fn today_selected_entry(&self) -> Option<&Entry> {
+        let today = self.today_entries();
+        self.today_state
+            .selected()
+            .and_then(|i| today.get(i).copied())
     }
 
-    pub fn nav_next(&mut self) {
-        match self.focus {
-            TaskFocus::Today => {
-                let len = self.today_entries().len();
-                if len == 0 {
-                    return;
-                }
-                let i = self
-                    .today_state
-                    .selected()
-                    .map(|i| (i + 1) % len)
-                    .unwrap_or(0);
-                self.today_state.select(Some(i));
-            }
-            TaskFocus::All => {
-                let len = self.filtered_entries().len();
-                if len == 0 {
-                    return;
-                }
-                let i = self
-                    .all_state
-                    .selected()
-                    .map(|i| (i + 1) % len)
-                    .unwrap_or(0);
-                self.all_state.select(Some(i));
-            }
-        }
+    pub fn all_selected_entry(&self) -> Option<&Entry> {
+        let filtered = self.filtered_entries();
+        self.all_state
+            .selected()
+            .and_then(|i| filtered.get(i).copied())
     }
 
-    pub fn nav_prev(&mut self) {
-        match self.focus {
-            TaskFocus::Today => {
-                let len = self.today_entries().len();
-                if len == 0 {
-                    return;
-                }
-                let i = self
-                    .today_state
-                    .selected()
-                    .map(|i| if i == 0 { len - 1 } else { i - 1 })
-                    .unwrap_or(0);
-                self.today_state.select(Some(i));
-            }
-            TaskFocus::All => {
-                let len = self.filtered_entries().len();
-                if len == 0 {
-                    return;
-                }
-                let i = self
-                    .all_state
-                    .selected()
-                    .map(|i| if i == 0 { len - 1 } else { i - 1 })
-                    .unwrap_or(0);
-                self.all_state.select(Some(i));
-            }
+    pub fn nav_next_today(&mut self) {
+        let len = self.today_entries().len();
+        if len == 0 {
+            return;
         }
+        let i = self.today_state.selected().map(|i| (i + 1) % len).unwrap_or(0);
+        self.today_state.select(Some(i));
     }
 
-    pub fn toggle_focus(&mut self) {
-        self.focus = match self.focus {
-            TaskFocus::Today => TaskFocus::All,
-            TaskFocus::All => TaskFocus::Today,
-        };
+    pub fn nav_prev_today(&mut self) {
+        let len = self.today_entries().len();
+        if len == 0 {
+            return;
+        }
+        let i = self
+            .today_state
+            .selected()
+            .map(|i| if i == 0 { len - 1 } else { i - 1 })
+            .unwrap_or(0);
+        self.today_state.select(Some(i));
+    }
+
+    pub fn nav_next_all(&mut self) {
+        let len = self.filtered_entries().len();
+        if len == 0 {
+            return;
+        }
+        let i = self.all_state.selected().map(|i| (i + 1) % len).unwrap_or(0);
+        self.all_state.select(Some(i));
+    }
+
+    pub fn nav_prev_all(&mut self) {
+        let len = self.filtered_entries().len();
+        if len == 0 {
+            return;
+        }
+        let i = self
+            .all_state
+            .selected()
+            .map(|i| if i == 0 { len - 1 } else { i - 1 })
+            .unwrap_or(0);
+        self.all_state.select(Some(i));
     }
 }
 
 pub struct App {
     pub mode: Mode,
     pub view: AppView,
+    pub panel_focus: PanelFocus,
+    /// 0=all  1=scratch(capture)  2=notes  3=ideas
+    pub inspector_tab: usize,
     pub scratch: ScratchPanel,
     pub activity: ActivityPanel,
     pub tasks: TasksPanel,
     pub command: String,
     pub status: String,
-    /// Live search query — applied as case-insensitive body substring filter.
     pub search_query: String,
-    /// Tag filter — applied as case-insensitive substring over all tag strings.
     pub tag_filter: String,
-    /// Kind filter for the Scratch panel (`f` to cycle).
-    pub kind_filter: KindFilter,
-    /// Entry shown in the detail overlay (`Enter` to open, `Esc` to close).
     pub detail_entry: Option<Entry>,
-    /// True when the delete confirm prompt is shown inside the detail overlay.
     pub delete_confirm: bool,
-    /// Body edit buffer — `Some` while editing body in the detail overlay.
     pub edit_buffer: Option<String>,
-    /// Tag-add input buffer — `Some` while `+` mode is active in the detail overlay.
     pub tag_input: Option<String>,
-    /// True while tag-remove selection mode is active in the detail overlay.
     pub tag_remove_active: bool,
-    /// Flattened list of all current entry tags as display strings (built when entering `-` mode).
     pub tag_remove_items: Vec<String>,
-    /// Cursor row inside the tag-remove list.
     pub tag_remove_cursor: usize,
-    /// Indices in `tag_remove_items` toggled for removal.
     pub tag_remove_toggled: HashSet<usize>,
+    pub theme: Theme,
+    pub throbber_state: ThrobberState,
+    pub daemon_ok: bool,
 }
 
 impl Default for App {
@@ -428,7 +346,9 @@ impl App {
     pub fn new() -> Self {
         Self {
             mode: Mode::Normal,
-            view: AppView::Scratch,
+            view: AppView::Inspector,
+            panel_focus: PanelFocus::Left,
+            inspector_tab: 0,
             scratch: ScratchPanel::new(),
             activity: ActivityPanel::new(),
             tasks: TasksPanel::new(),
@@ -436,7 +356,6 @@ impl App {
             status: String::new(),
             search_query: String::new(),
             tag_filter: String::new(),
-            kind_filter: KindFilter::All,
             detail_entry: None,
             delete_confirm: false,
             edit_buffer: None,
@@ -445,11 +364,121 @@ impl App {
             tag_remove_items: Vec::new(),
             tag_remove_cursor: 0,
             tag_remove_toggled: HashSet::new(),
+            theme: VIOLET,
+            throbber_state: ThrobberState::default(),
+            daemon_ok: true,
         }
     }
 
-    /// Build the flat list of display strings for all tags on `entry`.
-    /// Principal tags as "prefix:value", free tags as "#value".
+    pub fn next_inspector_tab(&mut self) {
+        self.inspector_tab = (self.inspector_tab + 1) % 4;
+        self.scratch.list_state.select(None);
+    }
+
+    pub fn prev_inspector_tab(&mut self) {
+        self.inspector_tab = if self.inspector_tab == 0 {
+            3
+        } else {
+            self.inspector_tab - 1
+        };
+        self.scratch.list_state.select(None);
+    }
+
+    pub fn ensure_selection(&mut self) {
+        match self.panel_focus {
+            PanelFocus::Left => {
+                if self.scratch.list_state.selected().is_none() {
+                    let count = self.left_panel_visible_count();
+                    if count > 0 {
+                        self.scratch.list_state.select(Some(0));
+                    }
+                }
+            }
+            PanelFocus::Today => {
+                if self.tasks.today_state.selected().is_none()
+                    && !self.tasks.today_entries().is_empty()
+                {
+                    self.tasks.today_state.select(Some(0));
+                }
+            }
+            PanelFocus::Activity => {}
+        }
+    }
+
+    pub fn cycle_panel_focus(&mut self, dir: i8) {
+        self.panel_focus = match (self.panel_focus, dir >= 0) {
+            (PanelFocus::Left, true) => PanelFocus::Today,
+            (PanelFocus::Today, true) => PanelFocus::Activity,
+            (PanelFocus::Activity, true) => PanelFocus::Left,
+            (PanelFocus::Left, false) => PanelFocus::Activity,
+            (PanelFocus::Today, false) => PanelFocus::Left,
+            (PanelFocus::Activity, false) => PanelFocus::Today,
+        };
+    }
+
+    /// Entry currently under the navigation cursor (used by detail strip).
+    pub fn cursor_entry(&self) -> Option<&Entry> {
+        match self.view {
+            AppView::Tasks => self.tasks.all_selected_entry(),
+            AppView::Inspector => match self.panel_focus {
+                PanelFocus::Left => {
+                    let visible = self.left_panel_entries();
+                    self.scratch
+                        .list_state
+                        .selected()
+                        .and_then(|i| visible.get(i).copied())
+                }
+                PanelFocus::Today => self.tasks.today_selected_entry(),
+                PanelFocus::Activity => None,
+            },
+        }
+    }
+
+    /// Visible entries in the left panel after tab + search + tag filters.
+    pub fn left_panel_entries(&self) -> Vec<&Entry> {
+        let query = self.search_query.to_lowercase();
+        let tag_f = &self.tag_filter;
+        self.scratch
+            .entries
+            .iter()
+            .filter(|e| match self.inspector_tab {
+                1 => matches!(e.kind, EntryKind::Capture),
+                2 => matches!(e.kind, EntryKind::Note),
+                3 => matches!(e.kind, EntryKind::Idea),
+                _ => true,
+            })
+            .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
+            .filter(|e| entry_matches_tag_filter(e, tag_f))
+            .collect()
+    }
+
+    pub fn left_panel_visible_count(&self) -> usize {
+        self.left_panel_entries().len()
+    }
+
+    fn tab_counts(&self) -> (usize, usize, usize, usize) {
+        let total = self.scratch.entries.len();
+        let scratch = self
+            .scratch
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Capture))
+            .count();
+        let notes = self
+            .scratch
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Note))
+            .count();
+        let ideas = self
+            .scratch
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Idea))
+            .count();
+        (total, scratch, notes, ideas)
+    }
+
     pub fn build_tag_remove_items(entry: &Entry) -> Vec<String> {
         let mut items: Vec<String> = entry
             .tags
@@ -469,283 +498,606 @@ impl App {
         let outer = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1),
-                Constraint::Min(0),
-                Constraint::Length(1),
-                Constraint::Length(1),
+                Constraint::Length(1), // topbar
+                Constraint::Min(0),    // body
+                Constraint::Length(6), // detail strip
+                Constraint::Length(1), // footer
             ])
             .split(size);
 
-        self.render_header(f, outer[0]);
+        self.render_topbar(f, outer[0]);
 
         match self.view {
-            AppView::Scratch => {
-                let body = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .split(outer[1]);
-                self.render_scratch(f, body[0]);
-                self.render_activity(f, body[1]);
-            }
-            AppView::Tasks => {
-                let body = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .split(outer[1]);
-                self.render_today(f, body[0]);
-                self.render_all_tasks(f, body[1]);
-            }
+            AppView::Inspector => self.render_inspector(f, outer[1]),
+            AppView::Tasks => self.render_tasks_fullscreen(f, outer[1]),
         }
 
-        // Command / search / tag-filter bar
-        let cmd_text = match self.mode {
-            Mode::Command => format!(":{}", self.command),
-            Mode::Help => " [q/?/Esc] close help  [j/k] nav  [:] command mode".to_string(),
-            Mode::Search => format!("/{}", self.search_query),
-            Mode::TagFilter => format!("#{}", self.tag_filter),
-            Mode::Normal => String::new(),
-        };
-        let cmd_widget = Paragraph::new(cmd_text).style(Style::default().fg(Color::Yellow));
-        f.render_widget(cmd_widget, outer[2]);
-
-        let status = Paragraph::new(self.status.clone()).style(Style::default().fg(Color::Gray));
-        f.render_widget(status, outer[3]);
+        self.render_detail_strip(f, outer[2]);
+        self.render_footer(f, outer[3]);
 
         if self.mode == Mode::Help {
             self.render_help(f, size);
         }
-
-        // Detail overlay renders on top of everything.
         if self.detail_entry.is_some() {
-            self.render_detail(f, size);
+            self.render_detail_overlay(f, size);
         }
     }
 
-    fn render_header(&self, f: &mut Frame, area: Rect) {
-        let view_indicator = match self.view {
-            AppView::Scratch => "Scratch",
-            AppView::Tasks => "Tasks",
+    fn render_topbar(&mut self, f: &mut Frame, area: Rect) {
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(0), Constraint::Length(3)])
+            .split(area);
+
+        let view_str = match self.view {
+            AppView::Inspector => "inspector",
+            AppView::Tasks => "tasks",
         };
-        let search_indicator = if !self.search_query.is_empty() {
-            format!("  /\"{}\"", self.search_query)
-        } else {
-            String::new()
-        };
-        let tag_indicator = if !self.tag_filter.is_empty() {
-            format!("  #\"{}\"", self.tag_filter)
-        } else {
-            String::new()
-        };
-        let text = format!(
-            " braint [{view_indicator}]{search_indicator}{tag_indicator}  [t] tasks  [/] search  [#] tag filter  [?] help  [q] quit"
+
+        let mut spans = vec![
+            Span::raw(" "),
+            Span::styled(
+                "braint",
+                Style::default()
+                    .fg(self.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" · {view_str}"),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ];
+
+        if !self.search_query.is_empty() {
+            spans.push(Span::styled(
+                format!("  /\"{}\"", self.search_query),
+                Style::default().fg(self.theme.accent),
+            ));
+        }
+        if !self.tag_filter.is_empty() {
+            spans.push(Span::styled(
+                format!("  #\"{}\"", self.tag_filter),
+                Style::default().fg(self.theme.secondary),
+            ));
+        }
+
+        f.render_widget(
+            Paragraph::new(Line::from(spans)),
+            chunks[0],
         );
-        let header =
-            Paragraph::new(text).style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        f.render_widget(header, area);
+
+        if self.daemon_ok {
+            f.render_widget(
+                Paragraph::new(" ●").style(Style::default().fg(Color::Green)),
+                chunks[1],
+            );
+        } else {
+            let throbber = Throbber::default()
+                .throbber_style(Style::default().fg(Color::Yellow));
+            f.render_stateful_widget(throbber, chunks[1], &mut self.throbber_state);
+        }
     }
 
-    fn render_scratch(&mut self, f: &mut Frame, area: Rect) {
-        let query = self.search_query.to_lowercase();
-        let tag_f = self.tag_filter.clone();
-        let kf = self.kind_filter;
-        let visible: Vec<&Entry> = self
-            .scratch
-            .entries
-            .iter()
-            .filter(|e| kf.matches(e))
-            .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
-            .filter(|e| entry_matches_tag_filter(e, &tag_f))
-            .collect();
+    fn render_inspector(&mut self, f: &mut Frame, area: Rect) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+            .split(area);
 
-        let title = format!(
-            " Scratch ({}/{}) [f: {}] ",
-            visible.len(),
-            self.scratch.entries.len(),
-            kf.label()
-        );
-        let block = Block::default().borders(Borders::ALL).title(title);
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(cols[1]);
+
+        self.render_left_panel(f, cols[0]);
+        self.render_today_panel(f, right[0]);
+        self.render_activity_panel(f, right[1]);
+    }
+
+    fn render_left_panel(&mut self, f: &mut Frame, area: Rect) {
+        let focused = self.panel_focus == PanelFocus::Left;
+        let border_color = if focused {
+            self.theme.accent
+        } else {
+            self.theme.border_dim
+        };
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(border_color));
+
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let inner_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(0)])
+            .split(inner);
+
+        // Tabs
+        let (all_c, scratch_c, notes_c, ideas_c) = self.tab_counts();
+        let tab_titles = vec![
+            format!(" all({all_c}) "),
+            format!(" scratch({scratch_c}) "),
+            format!(" notes({notes_c}) "),
+            format!(" ideas({ideas_c}) "),
+        ];
+        let accent = self.theme.accent;
+        let tabs = Tabs::new(tab_titles)
+            .select(self.inspector_tab)
+            .style(Style::default().fg(Color::DarkGray))
+            .highlight_style(
+                Style::default()
+                    .fg(accent)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .divider("│");
+        f.render_widget(tabs, inner_chunks[0]);
+
+        // Entry list
+        let visible = self.left_panel_entries();
+        let list_width = inner_chunks[1].width as usize;
+
+        let theme_accent = self.theme.accent;
+        let theme_secondary = self.theme.secondary;
+        let theme_status_open = self.theme.status_open;
+        let theme_status_done = self.theme.status_done;
+        let theme_status_blocked = self.theme.status_blocked;
+        let theme_status_cancelled = self.theme.status_cancelled;
 
         let items: Vec<ListItem> = visible
             .iter()
             .map(|e| {
-                let preview = if e.body.len() > 60 {
-                    format!("{}…", &e.body[..60])
-                } else {
-                    e.body.clone()
+                let status_str = entry_status(e);
+                let glyph = theme::status_glyph(status_str);
+                let glyph_color = match status_str {
+                    "done" => theme_status_done,
+                    "blocked" => theme_status_blocked,
+                    "cancelled" => theme_status_cancelled,
+                    _ => theme_status_open,
                 };
+                let badge = theme::kind_badge(e.kind);
+                let badge_color = match e.kind {
+                    EntryKind::Idea => theme_accent,
+                    EntryKind::Todo => theme_secondary,
+                    EntryKind::Note => Color::Yellow,
+                    EntryKind::Capture => Color::White,
+                };
+
+                // glyph(1) + spaces(2) + badge(4) + space(1) + proj(10) + time(4) + padding(4)
+                let fixed = 26usize;
+                let body_width = list_width.saturating_sub(fixed);
+                let body_preview = truncate_str(&e.body, body_width);
+
                 let proj = e
                     .project
                     .as_ref()
-                    .map(|p| format!("[{}] ", p))
+                    .map(|p| format!(" {}", truncate_str(&p.0, 9)))
                     .unwrap_or_default();
-                ListItem::new(Line::from(format!("• {proj}{preview}")))
+                let ago = theme::time_ago(e.created_at.physical_ms);
+
+                let line = Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(glyph, Style::default().fg(glyph_color)),
+                    Span::raw(" "),
+                    Span::styled(badge, Style::default().fg(badge_color)),
+                    Span::raw(" "),
+                    Span::raw(body_preview),
+                    Span::styled(proj, Style::default().fg(theme_secondary)),
+                    Span::styled(format!(" {ago}"), Style::default().fg(Color::DarkGray)),
+                ]);
+                ListItem::new(line)
             })
             .collect();
 
         let list = List::new(items)
-            .block(block)
             .highlight_style(
                 Style::default()
-                    .bg(Color::Blue)
+                    .bg(Color::DarkGray)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol("> ");
+            .highlight_symbol("▶ ");
 
-        f.render_stateful_widget(list, area, &mut self.scratch.list_state);
+        f.render_stateful_widget(list, inner_chunks[1], &mut self.scratch.list_state);
     }
 
-    fn render_activity(&mut self, f: &mut Frame, area: Rect) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(" Recent Activity ");
-        let items: Vec<ListItem> = self
-            .activity
-            .lines
-            .iter()
-            .map(|l| ListItem::new(Line::from(l.as_str())))
-            .collect();
-        let list = List::new(items).block(block);
-        f.render_widget(list, area);
-    }
-
-    fn render_today(&mut self, f: &mut Frame, area: Rect) {
-        let query = self.search_query.to_lowercase();
-        let tag_f = self.tag_filter.clone();
-        let today: Vec<&Entry> = self
-            .tasks
-            .today_entries()
-            .into_iter()
-            .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
-            .filter(|e| entry_matches_tag_filter(e, &tag_f))
-            .collect();
-
-        let focused = self.tasks.focus == TaskFocus::Today;
-        let title = format!(" Today ({}) ", today.len());
-        let border_style = if focused {
-            Style::default().fg(Color::Cyan)
+    fn render_today_panel(&mut self, f: &mut Frame, area: Rect) {
+        let focused = self.panel_focus == PanelFocus::Today;
+        let border_color = if focused {
+            self.theme.accent
         } else {
-            Style::default()
+            self.theme.border_dim
         };
+
+        let today = self.tasks.today_entries();
+        let title = format!(" Today ({}) ", today.len());
+
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(title)
-            .border_style(border_style);
+            .border_style(Style::default().fg(border_color))
+            .title(title);
+
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        if today.is_empty() {
+            f.render_widget(
+                Paragraph::new("  Nothing for today.")
+                    .style(Style::default().fg(Color::DarkGray)),
+                inner,
+            );
+            return;
+        }
+
+        let list_width = inner.width as usize;
+        let theme_status_open = self.theme.status_open;
+        let theme_status_done = self.theme.status_done;
+        let theme_status_blocked = self.theme.status_blocked;
+        let theme_status_cancelled = self.theme.status_cancelled;
 
         let items: Vec<ListItem> = today
             .iter()
             .map(|e| {
-                let status = e
+                let status_str = entry_status(e);
+                let glyph = theme::status_glyph(status_str);
+                let glyph_color = match status_str {
+                    "done" => theme_status_done,
+                    "blocked" => theme_status_blocked,
+                    "cancelled" => theme_status_cancelled,
+                    _ => theme_status_open,
+                };
+                let priority = e
                     .tags
                     .principal
                     .iter()
                     .find_map(|t| {
-                        if let PrincipalTag::Status(s) = t {
-                            Some(s.as_str())
+                        if let PrincipalTag::Priority(p) = t {
+                            Some(p.as_str())
                         } else {
                             None
                         }
                     })
-                    .unwrap_or("open");
-                let id_short = format!("{}", e.id);
-                let id_short = &id_short[..8];
-                let proj = e
-                    .project
-                    .as_ref()
-                    .map(|p| format!("[{}] ", p))
-                    .unwrap_or_default();
-                let preview = if e.body.len() > 55 {
-                    format!("{}…", &e.body[..55])
-                } else {
-                    e.body.clone()
-                };
-                let text = format!("{id_short} {proj}{preview} [{status}]");
-                ListItem::new(Line::from(text))
+                    .unwrap_or("");
+
+                let fixed = 8usize;
+                let body_width = list_width.saturating_sub(fixed);
+                let body = truncate_str(&e.body, body_width);
+
+                let line = Line::from(vec![
+                    Span::styled(glyph, Style::default().fg(glyph_color)),
+                    Span::raw(" "),
+                    Span::raw(body),
+                    Span::styled(
+                        format!(" {priority}"),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ]);
+                ListItem::new(line)
             })
             .collect();
 
         let list = List::new(items)
-            .block(block)
             .highlight_style(
                 Style::default()
-                    .bg(Color::Blue)
+                    .bg(Color::DarkGray)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol("> ");
+            .highlight_symbol("▶ ");
 
-        f.render_stateful_widget(list, area, &mut self.tasks.today_state);
+        f.render_stateful_widget(list, inner, &mut self.tasks.today_state);
     }
 
-    fn render_all_tasks(&mut self, f: &mut Frame, area: Rect) {
-        let query = self.search_query.to_lowercase();
-        let tag_f = self.tag_filter.clone();
-        let sf = self.tasks.status_filter;
-        let filtered: Vec<&Entry> = self
-            .tasks
-            .filtered_entries()
-            .into_iter()
-            .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
-            .filter(|e| entry_matches_tag_filter(e, &tag_f))
-            .collect();
-
-        let focused = self.tasks.focus == TaskFocus::All;
-        let title = format!(
-            " All Tasks ({}/{}) [s: {}] ",
-            filtered.len(),
-            self.tasks.entries.len(),
-            sf.label()
-        );
-        let border_style = if focused {
-            Style::default().fg(Color::Cyan)
+    fn render_activity_panel(&mut self, f: &mut Frame, area: Rect) {
+        let focused = self.panel_focus == PanelFocus::Activity;
+        let border_color = if focused {
+            self.theme.accent
         } else {
-            Style::default()
+            self.theme.border_dim
         };
+
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(title)
-            .border_style(border_style);
+            .border_style(Style::default().fg(border_color))
+            .title(" Activity ");
+
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let scroll = self.activity.scroll;
+        let visible_h = inner.height as usize;
+
+        let items: Vec<ListItem> = self
+            .activity
+            .lines
+            .iter()
+            .skip(scroll)
+            .take(visible_h)
+            .map(|(line, color)| {
+                ListItem::new(Line::from(Span::styled(
+                    line.as_str(),
+                    Style::default().fg(*color),
+                )))
+            })
+            .collect();
+
+        f.render_widget(List::new(items), inner);
+    }
+
+    fn render_tasks_fullscreen(&mut self, f: &mut Frame, area: Rect) {
+        let sf = self.tasks.status_filter;
+        let filtered = self.tasks.filtered_entries();
+        let total = self.tasks.entries.len();
+
+        let border_color = self.theme.accent;
+        let title = format!(
+            " Tasks ({}/{}) [s: {}] ",
+            filtered.len(),
+            total,
+            sf.label()
+        );
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(border_color))
+            .title(title);
+
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let list_width = inner.width as usize;
+        let theme_status_open = self.theme.status_open;
+        let theme_status_done = self.theme.status_done;
+        let theme_status_blocked = self.theme.status_blocked;
+        let theme_status_cancelled = self.theme.status_cancelled;
 
         let items: Vec<ListItem> = filtered
             .iter()
             .map(|e| {
-                let status = e
+                let status_str = entry_status(e);
+                let glyph = theme::status_glyph(status_str);
+                let glyph_color = match status_str {
+                    "done" => theme_status_done,
+                    "blocked" => theme_status_blocked,
+                    "cancelled" => theme_status_cancelled,
+                    _ => theme_status_open,
+                };
+                let proj = e
+                    .project
+                    .as_ref()
+                    .map(|p| p.0.as_str())
+                    .unwrap_or("—");
+                let priority = e
                     .tags
                     .principal
                     .iter()
                     .find_map(|t| {
-                        if let PrincipalTag::Status(s) = t {
-                            Some(s.as_str())
+                        if let PrincipalTag::Priority(p) = t {
+                            Some(p.as_str())
                         } else {
                             None
                         }
                     })
-                    .unwrap_or("open");
-                let id_short = format!("{}", e.id);
-                let id_short = &id_short[..8];
-                let proj = e
-                    .project
-                    .as_ref()
-                    .map(|p| format!("[{}] ", p))
-                    .unwrap_or_default();
-                let preview = if e.body.len() > 55 {
-                    format!("{}…", &e.body[..55])
-                } else {
-                    e.body.clone()
-                };
-                let text = format!("{id_short} {proj}{preview} [{status}]");
-                ListItem::new(Line::from(text))
+                    .unwrap_or("");
+                let when = e
+                    .tags
+                    .principal
+                    .iter()
+                    .find_map(|t| {
+                        if let PrincipalTag::When(w) = t {
+                            Some(w.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or("");
+
+                let proj_w = 12usize;
+                let pri_w = 4usize;
+                let when_w = 6usize;
+                let fixed = 2 + proj_w + pri_w + when_w + 4;
+                let body_width = list_width.saturating_sub(fixed);
+                let body = truncate_str(&e.body, body_width);
+                let dim = status_str == "done" || status_str == "cancelled";
+                let body_color = if dim { Color::DarkGray } else { Color::Reset };
+
+                let line = Line::from(vec![
+                    Span::styled(glyph, Style::default().fg(glyph_color)),
+                    Span::raw(" "),
+                    Span::styled(body, Style::default().fg(body_color)),
+                    Span::styled(
+                        format!("  {proj:<proj_w$}"),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                    Span::styled(
+                        format!(" {priority:<pri_w$}"),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                    Span::styled(
+                        format!(" {when:<when_w$}"),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ]);
+                ListItem::new(line)
             })
             .collect();
 
         let list = List::new(items)
-            .block(block)
             .highlight_style(
                 Style::default()
-                    .bg(Color::Blue)
+                    .bg(Color::DarkGray)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol("> ");
+            .highlight_symbol("▶ ");
 
-        f.render_stateful_widget(list, area, &mut self.tasks.all_state);
+        f.render_stateful_widget(list, inner, &mut self.tasks.all_state);
+    }
+
+    fn render_detail_strip(&self, f: &mut Frame, area: Rect) {
+        let title = match self.cursor_entry() {
+            Some(e) => {
+                let id_str = e.id.to_string();
+                format!(" {} · {} ", crate::tui::theme::kind_badge(e.kind), &id_str[..8])
+            }
+            None => " Detail ".to_string(),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.theme.border_dim))
+            .title(title);
+
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let entry = match self.cursor_entry() {
+            Some(e) => e,
+            None => {
+                f.render_widget(
+                    Paragraph::new("  Navigate to an entry to see details.")
+                        .style(Style::default().fg(Color::DarkGray)),
+                    inner,
+                );
+                return;
+            }
+        };
+
+        let status_str = entry_status(entry);
+        let glyph = theme::status_glyph(status_str);
+        let glyph_color = self.theme.status_color(status_str);
+        let badge = theme::kind_badge(entry.kind);
+        let badge_color = self.theme.kind_color(entry.kind);
+        let proj = entry
+            .project
+            .as_ref()
+            .map(|p| p.0.as_str())
+            .unwrap_or("—");
+        let id_str = entry.id.to_string();
+        let id_short = &id_str[..8];
+        let created_ago = theme::time_ago(entry.created_at.physical_ms);
+        let modified_ago = theme::time_ago(entry.last_modified_at.physical_ms);
+
+        let body_width = inner.width.saturating_sub(8) as usize;
+        let body_preview = truncate_str(&entry.body, body_width);
+
+        let is_todo = entry.kind == EntryKind::Todo;
+        let hint = if is_todo {
+            "  [d] done  [c] cancel  [b] block  [Enter] detail  [^h/l] panel"
+        } else {
+            "  [Enter] detail  [Tab] tabs  [^h/l] panel  [/] filter  [#] tags"
+        };
+
+        let mut tag_spans: Vec<Span> =
+            vec![Span::styled("  Tags: ", Style::default().fg(Color::DarkGray))];
+        if entry.tags.principal.is_empty() && entry.tags.free.is_empty() {
+            tag_spans.push(Span::styled("—", Style::default().fg(Color::DarkGray)));
+        } else {
+            let secondary = self.theme.secondary;
+            for t in &entry.tags.principal {
+                let text = format!(" {}:{} ", t.prefix(), t.value());
+                tag_spans.push(Span::styled(
+                    text,
+                    Style::default().bg(secondary).fg(Color::Black),
+                ));
+                tag_spans.push(Span::raw(" "));
+            }
+            for ft in &entry.tags.free {
+                let text = format!(" #{ft} ");
+                tag_spans.push(Span::styled(
+                    text,
+                    Style::default().bg(Color::DarkGray).fg(Color::White),
+                ));
+                tag_spans.push(Span::raw(" "));
+            }
+        }
+
+        let lines = vec![
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(glyph, Style::default().fg(glyph_color)),
+                Span::raw(" "),
+                Span::styled(
+                    badge,
+                    Style::default()
+                        .fg(badge_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        " · {proj} · {id_short} · created {created_ago} · modified {modified_ago}"
+                    ),
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("  Body: ", Style::default().fg(Color::DarkGray)),
+                Span::raw(body_preview),
+            ]),
+            Line::from(tag_spans),
+            Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))),
+        ];
+
+        f.render_widget(Paragraph::new(lines), inner);
+    }
+
+    fn render_footer(&self, f: &mut Frame, area: Rect) {
+        // Input modes: command line at bottom with yellow text, no background.
+        match self.mode {
+            Mode::Command | Mode::Search | Mode::TagFilter => {
+                let text = match self.mode {
+                    Mode::Command => format!(" :{}_", self.command),
+                    Mode::Search => format!(" /{}_", self.search_query),
+                    Mode::TagFilter => format!(" #{}_", self.tag_filter),
+                    _ => unreachable!(),
+                };
+                f.render_widget(
+                    Paragraph::new(text)
+                        .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                    area,
+                );
+                return;
+            }
+            _ => {}
+        }
+
+        // Status message: accent fg on accent-dimmed bg.
+        if !self.status.is_empty() {
+            f.render_widget(
+                Paragraph::new(format!("  {}", self.status)).style(
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                area,
+            );
+            return;
+        }
+
+        // Normal hints: accent bg, black text — vim-style statusbar.
+        let text = match self.view {
+            AppView::Tasks => {
+                " j/k  d/c/b lifecycle  s filter  t inspector  Enter detail  ? help  :q quit"
+            }
+            AppView::Inspector => match self.panel_focus {
+                PanelFocus::Left => {
+                    " j/k  Tab/] tabs  / search  ^h/l panel  t tasks  ? help  :q quit"
+                }
+                PanelFocus::Today => {
+                    " j/k  d done  c cancel  b block  ^h left  ^j activity  Esc back"
+                }
+                PanelFocus::Activity => {
+                    " j/k scroll  ^k today  ^h left  Esc back  :q quit"
+                }
+            },
+        };
+
+        f.render_widget(
+            Paragraph::new(text).style(
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(self.theme.accent),
+            ),
+            area,
+        );
     }
 
     fn render_help(&self, f: &mut Frame, area: Rect) {
@@ -757,35 +1109,38 @@ impl App {
                 Style::default().add_modifier(Modifier::BOLD),
             )]),
             Line::from(""),
-            Line::from("  j / ↓    navigate down"),
-            Line::from("  k / ↑    navigate up"),
-            Line::from("  Tab      switch panel focus (tasks view)"),
-            Line::from("  t        switch to tasks view"),
-            Line::from("  Esc      back to scratch / exit mode"),
-            Line::from("  :        enter command mode"),
-            Line::from("  /        search mode (filter by body text)"),
-            Line::from("  #        tag filter mode (filter by tag substring)"),
-            Line::from("  f        cycle kind filter (Scratch view)"),
-            Line::from("  s        cycle status filter (Tasks view, All panel)"),
-            Line::from("  Enter    open entry detail overlay"),
-            Line::from("  ?        toggle this help"),
-            Line::from("  q        quit"),
+            Line::from("  j / ↓       navigate down"),
+            Line::from("  k / ↑       navigate up"),
+            Line::from("  Tab / ]     cycle inspector tabs forward (left panel only)"),
+            Line::from("  Shift+Tab / [  cycle inspector tabs backward"),
+            Line::from("  Ctrl+h      focus left panel"),
+            Line::from("  Ctrl+l      focus Today panel"),
+            Line::from("  Ctrl+j      Today → Activity"),
+            Line::from("  Ctrl+k      Activity → Today"),
+            Line::from("  t           toggle tasks full-screen"),
+            Line::from("  :           command mode"),
+            Line::from("  /           search (filter by body text)"),
+            Line::from("  #           tag filter"),
+            Line::from("  Enter       open full detail overlay"),
+            Line::from("  Esc         back / close"),
+            Line::from("  ?           toggle this help"),
+            Line::from("  :q          quit"),
             Line::from(""),
-            Line::from("  Tasks view"),
+            Line::from("  Today / Tasks panel"),
             Line::from("  d  mark done    c  cancel    b  block"),
+            Line::from("  s  cycle status filter (tasks view)"),
             Line::from(""),
             Line::from("  Detail overlay"),
             Line::from("  d/c/b  lifecycle   e  edit body   D  delete"),
-            Line::from("  +  add tags        -  remove tags  K  cycle kind"),
-            Line::from("  Esc  close"),
+            Line::from("  +  add tag   -  remove tags   K  cycle kind   Esc  close"),
         ];
         let help = Paragraph::new(help_text)
             .block(Block::default().borders(Borders::ALL).title(" Help "))
-            .style(Style::default().bg(Color::DarkGray));
+            .style(Style::default().bg(Color::Black));
         f.render_widget(help, popup);
     }
 
-    fn render_detail(&self, f: &mut Frame, area: Rect) {
+    fn render_detail_overlay(&self, f: &mut Frame, area: Rect) {
         let entry = match &self.detail_entry {
             Some(e) => e,
             None => return,
@@ -794,26 +1149,13 @@ impl App {
         let popup = centered_rect(70, 22, area);
         f.render_widget(Clear, popup);
 
-        let status = entry
-            .tags
-            .principal
-            .iter()
-            .find_map(|t| {
-                if let PrincipalTag::Status(s) = t {
-                    Some(s.as_str())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or("open");
-
+        let status_str = entry_status(entry);
         let kind_str = match entry.kind {
             EntryKind::Idea => "idea",
             EntryKind::Todo => "todo",
             EntryKind::Note => "note",
             EntryKind::Capture => "capture",
         };
-
         let proj_str = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
 
         let tags_str = {
@@ -823,8 +1165,8 @@ impl App {
                 .iter()
                 .map(|t| format!("{}:{}", t.prefix(), t.value()))
                 .collect();
-            for f in &entry.tags.free {
-                parts.push(format!("#{f}"));
+            for ft in &entry.tags.free {
+                parts.push(format!("#{ft}"));
             }
             if parts.is_empty() {
                 "—".to_string()
@@ -844,7 +1186,7 @@ impl App {
             Line::from(format!("  ID:      {}", entry.id)),
             Line::from(format!("  Kind:    {kind_str}  [K] cycle")),
             Line::from(format!("  Project: {proj_str}")),
-            Line::from(format!("  Status:  {status}")),
+            Line::from(format!("  Status:  {status_str}")),
             Line::from(format!("  Tags:    {tags_str}")),
             Line::from(""),
             Line::from(body_display),
@@ -874,7 +1216,7 @@ impl App {
                 };
                 let style = if i == self.tag_remove_cursor {
                     Style::default()
-                        .bg(Color::Blue)
+                        .bg(Color::DarkGray)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
@@ -890,11 +1232,12 @@ impl App {
                 lines.push(Line::from(
                     "  [d] done  [c] cancel  [b] block  [e] edit  [+] add tag  [-] remove tag",
                 ));
-                lines.push(Line::from("  [D] delete  [Esc] close"));
+                lines.push(Line::from("  [D] delete  [K] cycle kind  [Esc] close"));
             } else {
                 lines.push(Line::from(
-                    "  [e] edit body  [+] add tag  [-] remove tag  [D] delete  [Esc] close",
+                    "  [e] edit body  [+] add tag  [-] remove tag  [K] cycle kind",
                 ));
+                lines.push(Line::from("  [D] delete  [Esc] close"));
             }
         }
 
@@ -902,11 +1245,27 @@ impl App {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .border_style(Style::default().fg(self.theme.accent))
                     .title(" Entry Detail "),
             )
-            .style(Style::default().bg(Color::DarkGray));
+            .style(Style::default().bg(Color::Black));
         f.render_widget(detail, popup);
     }
+}
+
+pub fn entry_status(entry: &Entry) -> &str {
+    entry
+        .tags
+        .principal
+        .iter()
+        .find_map(|t| {
+            if let PrincipalTag::Status(s) = t {
+                Some(s.as_str())
+            } else {
+                None
+            }
+        })
+        .unwrap_or("open")
 }
 
 fn entry_matches_tag_filter(entry: &Entry, filter: &str) -> bool {
@@ -919,8 +1278,22 @@ fn entry_matches_tag_filter(entry: &Entry, filter: &str) -> bool {
             .to_lowercase()
             .contains(&lower)
     }) || entry.tags.free.iter().any(|f| {
-        format!("#{f}").to_lowercase().contains(&lower) || f.to_lowercase().contains(&lower)
+        format!("#{f}").to_lowercase().contains(&lower)
+            || f.to_lowercase().contains(&lower)
     })
+}
+
+fn truncate_str(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        s.to_string()
+    } else {
+        let truncated: String = chars[..max.saturating_sub(1)].iter().collect();
+        format!("{truncated}…")
+    }
 }
 
 fn centered_rect(percent_x: u16, height: u16, r: Rect) -> Rect {

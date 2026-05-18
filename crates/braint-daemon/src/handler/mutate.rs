@@ -79,7 +79,7 @@ pub async fn handle(
         .update(&entry)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
 
-    state.subs.publish(EntryChange::Updated, &entry).await;
+    state.commit_change(EntryChange::Updated, &entry).await;
 
     Ok(IngestResponse::Committed {
         entry_id,

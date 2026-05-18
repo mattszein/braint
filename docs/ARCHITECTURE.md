@@ -128,11 +128,13 @@ src/
 │   ├── ingest.rs       # handle_ingest: core::parse + storage::save
 │   └── confirm.rs      # handle_confirm, handle_cancel (Phase 2)
 ├── storage/
-│   ├── mod.rs          # Storage struct, public API
+│   ├── mod.rs          # Storage struct, public API (entries + activity log)
 │   ├── connection.rs   # Connection management, WAL, pragmas
 │   ├── migrations/
-│   │   ├── mod.rs      # Migration runner
-│   │   └── 0001_*.sql  # One file per migration
+│   │   ├── mod.rs      # Migration runner (table-driven, idempotent)
+│   │   ├── 0001_*.sql  # entries table
+│   │   ├── 0002_*.sql  # tags columns
+│   │   └── 0003_*.sql  # activity log table (Phase 4f)
 │   ├── entry.rs        # Entry CRUD: save, get, list, update
 │   └── query.rs        # Query builders, filter application (Phase 4+)
 └── plugin/
@@ -466,6 +468,18 @@ In Phase 2 (no capture plugin yet), both route identically to scratch. Do not co
 After the initial load, subscriptions keep both panels live for new events.
 
 **Rule:** Every TUI panel that shows historical data needs both an initial `list` call (snapshot) and a subscription (live updates). Subscriptions alone only work for "show me what happens next" panels like a notification feed.
+
+#### Activity panel: `list` entries ≠ activity history
+**What happened:** The initial Activity panel workaround called `list entries since today_start_ms` and displayed them as dim "·" rows. This was misleading — it showed current state, not history. Deleted entries were invisible, and all entries appeared as "existing" rather than "created/updated/deleted."
+
+**Root cause:** The `entries` table is current state. A deleted entry leaves no trace in it. You cannot reconstruct history from current state.
+
+**Fix (Phase 4f):** A separate `activity` table — append-only, no FK to `entries`, survives deletions. Every `commit_change` path writes an activity row before broadcasting the subscription notification. The TUI calls `list_activity` (not `list entries`) for the initial load.
+
+**Rule:** Entry state and entry history are separate concerns. Never derive history from the `entries` table — deletes erase the source. Always use the `activity` table for audit/feed purposes.
+
+#### `SubscriptionTopic::RecentActivity` was a stub for two phases
+The `RecentActivity` variant has existed in the `SubscriptionTopic` enum since Phase 2. However, `SubscriptionManager::publish` never branched on it — it only checked `EntryFilter` match, so all topics were treated identically. Phase 4f wires `publish_activity` to actually emit `ActivityNotification` frames to `RecentActivity` subscribers. If you add a new `SubscriptionTopic` variant, verify it is actually routed in `subscription/mod.rs` before relying on it in client code.
 
 ### Lessons from Phase 3
 

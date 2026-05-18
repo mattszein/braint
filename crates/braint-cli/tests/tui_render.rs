@@ -10,7 +10,7 @@ fn initial_render_is_stable() {
     let mut app = App::new();
     terminal.draw(|f| app.render(f)).unwrap();
     let buffer = terminal.backend().buffer().clone();
-    // Check header line is present
+    // Header contains brand name
     let first_line: String = (0..80)
         .map(|x| buffer[(x, 0)].symbol().to_string())
         .collect();
@@ -18,17 +18,14 @@ fn initial_render_is_stable() {
         first_line.contains("braint"),
         "header should contain 'braint'"
     );
-    // Check panel titles
+    // Inspector layout: Today panel and Activity panel visible
     let rendered: String = buffer
         .content()
         .iter()
         .map(|c| c.symbol().to_string())
         .collect();
-    assert!(rendered.contains("Scratch"), "should have Scratch panel");
-    assert!(
-        rendered.contains("Recent Activity"),
-        "should have Recent Activity panel"
-    );
+    assert!(rendered.contains("Today"), "should have Today panel");
+    assert!(rendered.contains("Activity"), "should have Activity panel");
 }
 
 #[test]
@@ -67,8 +64,6 @@ fn after_entries_shows_in_scratch() {
         .map(|c| c.symbol().to_string())
         .collect();
     assert!(rendered.contains("test entry"), "should show entries");
-    let title: String = (0..80)
-        .map(|x| buffer[(x, 1)].symbol().to_string())
-        .collect();
-    assert!(title.contains("Scratch (3/3)"), "count should be 3");
+    // Tab header shows total count in "all(3)" tab
+    assert!(rendered.contains("all(3)"), "all-tab count should be 3");
 }

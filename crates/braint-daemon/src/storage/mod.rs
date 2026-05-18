@@ -8,9 +8,19 @@ pub mod entry;
 pub mod migrations;
 mod query;
 
-use braint_proto::{Entry, EntryId};
+use braint_proto::{Entry, EntryChange, EntryId, EntryKind};
 use rusqlite::Connection;
 use std::path::Path;
+
+pub struct ActivityRow {
+    pub seq: i64,
+    pub ts_ms: i64,
+    pub change: EntryChange,
+    pub entry_id: EntryId,
+    pub kind: EntryKind,
+    pub body_preview: String,
+    pub project: Option<String>,
+}
 
 pub use connection::open as open_connection;
 
@@ -92,6 +102,81 @@ impl Storage {
             .conn
             .execute("DELETE FROM entries WHERE id = ?1", [id.0.as_bytes()])?;
         Ok(n > 0)
+    }
+
+    /// Record a change event in the append-only activity log.
+    pub fn record_activity(&mut self, change: EntryChange, entry: &Entry) -> crate::error::Result<()> {
+        let ts_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let change_str = match change {
+            EntryChange::Created => "created",
+            EntryChange::Updated => "updated",
+            EntryChange::Deleted => "deleted",
+        };
+        let body_preview: String = entry.body.chars().take(80).collect();
+        let project = entry.project.as_ref().map(|p| p.0.clone());
+        self.conn.execute(
+            "INSERT INTO activity (ts_ms, change, entry_id, kind, body_preview, project)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                ts_ms,
+                change_str,
+                entry.id.0.as_bytes(),
+                entry::encode_kind(entry.kind),
+                body_preview,
+                project,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Return the `seq` of the last inserted activity row, or `None`.
+    pub fn last_activity_seq(&self) -> Option<i64> {
+        self.conn
+            .query_row("SELECT seq FROM activity ORDER BY seq DESC LIMIT 1", [], |row| row.get(0))
+            .ok()
+    }
+
+    /// List the most recent activity rows, newest first.
+    pub fn list_activity(&self, limit: usize) -> crate::error::Result<Vec<ActivityRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, ts_ms, change, entry_id, kind, body_preview, project
+             FROM activity ORDER BY seq DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |row| {
+            use uuid::Uuid;
+            let seq: i64 = row.get(0)?;
+            let ts_ms: i64 = row.get(1)?;
+            let change_str: String = row.get(2)?;
+            let entry_id_bytes: Vec<u8> = row.get(3)?;
+            let kind_str: String = row.get(4)?;
+            let body_preview: String = row.get(5)?;
+            let project: Option<String> = row.get(6)?;
+
+            let change = match change_str.as_str() {
+                "created" => EntryChange::Created,
+                "updated" => EntryChange::Updated,
+                _ => EntryChange::Deleted,
+            };
+            let entry_id = braint_proto::EntryId(
+                Uuid::from_slice(&entry_id_bytes).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        3,
+                        rusqlite::types::Type::Blob,
+                        Box::new(e),
+                    )
+                })?,
+            );
+            let kind = entry::decode_kind(&kind_str).unwrap_or(EntryKind::Capture);
+            Ok(ActivityRow { seq, ts_ms, change, entry_id, kind, body_preview, project })
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
     }
 
     /// Retrieve an entry by id, or `None` if it does not exist.

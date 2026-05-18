@@ -3,6 +3,7 @@ use rusqlite::Connection;
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_entries", include_str!("0001_entries.sql")),
     ("0002_tags", include_str!("0002_tags.sql")),
+    ("0003_activity", include_str!("0003_activity.sql")),
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {

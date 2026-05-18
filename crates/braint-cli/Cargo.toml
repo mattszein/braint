@@ -20,6 +20,7 @@ anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 ratatui = { workspace = true }
 crossterm = { workspace = true, features = ["event-stream"] }
+throbber-widgets-tui = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

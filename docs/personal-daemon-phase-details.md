@@ -402,6 +402,295 @@ Read the phase before starting it. Reference it while working. Update it if you 
 
 ---
 
+## Phase 4e — TUI redesign: Inspector layout
+
+**Pre-flight check**
+- Phases 4a–4d complete. CRUD, tag overlay, kind cycle, detail popup all working.
+- Read current `App::render()` in `crates/braint-cli/src/tui/app.rs` — 4-zone layout (header, body, cmdbar, status).
+- Web reference in `examples/web/`: `web.png` + source JSX/CSS for layout/color/interaction reference.
+- Decided: detail panel moves from popup-only → persistent bottom strip (4 lines); popup stays for `Enter` (full edit controls).
+- Decided: panel focus replaces `AppView + TaskFocus` with `PanelFocus { Left, Today, Activity }`.
+- Decided: left panel uses ratatui `Tabs` widget for kind tabs (all/scratch/notes/ideas).
+- Decided: colors map to ANSI named colors (no `Color::Rgb`) for terminal compatibility.
+- Decided: 3 built-in color presets selectable from config; accent + secondary are the user-facing knobs.
+- Decided: add `throbber-widgets-tui = "0.11"` dep for animated connection dot in topbar.
+
+**Steps in order**
+
+1. **`tui/theme.rs`** — `Theme` struct, 3 presets, color/glyph helpers. No rendering logic.
+
+   **`Theme` struct** — all fields are named ANSI `Color` values:
+   ```rust
+   pub struct Theme {
+       pub accent:           Color,  // primary — brand name, focused border, selected tab
+       pub secondary:        Color,  // secondary — kind badges, detail strip labels
+       pub border_dim:       Color,  // unfocused panel border (always DarkGray)
+       pub status_open:      Color,
+       pub status_done:      Color,
+       pub status_blocked:   Color,
+       pub status_cancelled: Color,
+   }
+   ```
+   Focused panel border = `theme.accent` (matches web: active border uses the accent color).
+   No separate `border_active` field — use `theme.accent` directly everywhere.
+
+   **3 built-in presets** (selectable via config key `theme = "violet" | "gruvbox" | "nord"`):
+   - **`violet`** (default — matches web design):
+     accent=Magenta, secondary=Blue,
+     status: open=Green, done=DarkGray, blocked=Yellow, cancelled=DarkGray.
+   - **`gruvbox`** (warm, earthy):
+     accent=Yellow, secondary=Green,
+     status: open=Green, done=DarkGray, blocked=Magenta, cancelled=DarkGray.
+   - **`nord`** (cool, icy):
+     accent=Cyan, secondary=Blue,
+     status: open=Cyan, done=DarkGray, blocked=Yellow, cancelled=DarkGray.
+
+   **Loading**: read from `~/.config/braint/config.toml` field `[tui] theme = "violet"`. Parse in `tui/mod.rs` before creating `App`. Default to `violet` if absent or unknown.
+
+   **Helpers** (take `&Theme` as first arg):
+   - `kind_color(theme, kind) -> Color`: Idea=accent, Todo=secondary, Note=Yellow, Capture=White.
+   - `status_color(theme, status: &str) -> Color`: delegates to `theme.status_*`.
+   - `status_glyph(status: &str) -> &'static str`: open=`"●"`, done=`"✓"`, blocked=`"⊘"`, cancelled=`"✗"` — glyphs are theme-independent.
+   - `kind_badge(kind) -> &'static str`: `"[idea]"` / `"[todo]"` / `"[note]"` / `"[cap ]"` (padded for alignment).
+   - `time_ago(secs_since_epoch: u64) -> String`: "just now" / "Xm" / "Xh" / "Xd" / "old". Uses `std::time::SystemTime`.
+
+   **`App` carries `theme: Theme`** — set at startup, read by all render functions.
+
+   **`throbber-widgets-tui`**: add `ThrobberState` to `App` (default). In `render_topbar`, when `daemon_connected == false`, render `Throbber` in place of the static `●`. Call `throbber_state.calc_next()` in the tick loop. Glyph set: `BRAILLE_SIX_DOUBLE` or `CLOCK` — pick one that reads as "connecting…".
+
+2. **`PanelFocus` enum** in `app.rs` — replaces `TaskFocus`.
+   - `pub enum PanelFocus { Left, Today, Activity }`.
+   - `App.panel_focus: PanelFocus` (default `Left`).
+   - `AppView` simplifies: `Inspector` (default, shows 3-panel layout) and `Tasks` (full-screen task list). Remove old `Scratch` variant; the left panel covers it.
+   - `App::selected_entry()` — returns `Option<Entry>` based on `panel_focus`: left→scratch cursor, today→today cursor, activity→`None` (activity is view-only in 4e).
+
+3. **Layout skeleton** in `App::render()` — establish 4 vertical zones before filling content:
+   ```
+   ┌─────────────────────────────────────────────────────────┐  topbar   Length(1)
+   │  braint · inspector · focus: — ·               ● 14:32 │
+   ├───────────────────────────────┬─────────────────────────┤
+   │  [all][scratch][notes][ideas] │  Today (3)              │  body     Min(0)
+   │  > ● [idea] entry text   2m  │  > ✓ finish auth   high │  L: 60%
+   │    ✓ [todo] another      1h  │    ● write tests   med  │  R: 40%
+   │    ● [note] some note    3d  ├─────────────────────────┤  R-top:50%
+   │                              │  Activity               │  R-bot:50%
+   │                              │  + [idea] captured…     │
+   ├──────────────────────────────┴─────────────────────────┤  detail   Length(4)
+   │  ● idea · pro-rails · abc12345 · created 2m            │
+   │  Body: full selected entry body text here              │
+   │  Tags: #rust  priority:high  status:open               │
+   │  [Enter] open detail  [d/c/b] lifecycle  [e] edit body │
+   ├─────────────────────────────────────────────────────────┤  footer   Length(1)
+   │  [j/k] nav  [Tab] panel  [/] filter  [:] cmd  [?] help │
+   └─────────────────────────────────────────────────────────┘
+   ```
+   Outer constraints: `[Length(1), Min(0), Length(4), Length(1)]`.
+   Body horizontal split: `[Percentage(60), Percentage(40)]`.
+   Right column vertical split: `[Percentage(50), Percentage(50)]`.
+
+4. **Topbar** redesign:
+   - Left: `braint` (styled Magenta bold) ` · ` `inspector` (dim) ` · focus: ` dim + current focus or `—`.
+   - Right (right-aligned via Span): connection dot (`●` green = connected, `●` red = unreachable), entry count, clock (HH:MM from `chrono` or `std::time`). No `chrono` dep yet — use `std::time` for basic HH:MM if possible, else omit clock for now.
+   - Active search/tag-filter indicators inline: `  /"query"` and  `  #"tag"`.
+
+5. **Left panel** — tabbed entry list:
+   - `Tabs::new(vec!["all (N)","scratch (N)","notes (N)","ideas (N)"]).select(tab_idx)` rendered above the list.
+   - Entry list below tabs. Each row as a colored `Line`:
+     `  {status_glyph:colored}  {kind_badge:colored}  {body_preview}  {project_tag:dim}  {time_ago:dim}`
+   - `body_preview` truncated to fill available width (compute from `area.width`).
+   - Highlight: `Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD)`.
+   - Border: `BORDER_ACTIVE` when `panel_focus == Left`, else `BORDER_DIM`.
+   - `[` / `]` keys cycle tabs: all→scratch→notes→ideas→all.
+   - Tab state: `App.inspector_tab: usize` (0=all, 1=scratch, 2=notes, 3=ideas). `KindFilter::All/Idea/Note/Capture` maps from index.
+   - "all" tab merges `scratch.entries` + any notes/ideas in scratch (for now: same as current `scratch.entries` since notes aren't yet a separate store). Post-phase-5 this widens. For 4e: "all" = scratch entries, "scratch" = same, "notes" = entries with `kind:Note`, "ideas" = entries with `kind:Idea`.
+
+6. **Today panel** (right-top):
+   - Compact rows: `{status_glyph:colored}  {body_preview:<40}  {priority:dim}`
+   - Active border Cyan when `panel_focus == Today`.
+   - When empty: `"  Nothing for today."` (dim).
+   - `d` / `c` / `b` send lifecycle verb for currently selected today-task (same as before, just now scoped to `panel_focus == Today`).
+
+7. **Activity strip** (right-bottom):
+   - Stores `Vec<(String, Color)>` — pre-formatted line + color (green=created, yellow=updated, red=deleted).
+   - Rows: `{action_glyph:colored}  {kind_badge}  {body_preview}`.
+   - Active border Cyan when `panel_focus == Activity`.
+   - `j/k` scroll the activity list when focused (no cursor highlight — just scroll offset).
+   - View-only: no detail strip update, no `Enter`.
+
+8. **Detail strip** (persistent, 4 lines) — `render_detail_strip(f, area, selected: Option<&Entry>)`:
+   - No entry selected: dim placeholder `"  Navigate to an entry to see details."`.
+   - Entry selected:
+     - Line 1: `  {status_glyph}  {kind_badge}  ·  {project or "—"}  ·  {id[..8]}  ·  created {time_ago}  ·  modified {time_ago}`
+     - Line 2: `  Body: {body}` (wrapped to area width via `Paragraph::new(...).wrap(Wrap { trim: true })`).
+     - Line 3: `  Tags: {tags joined by "  " or "—"}`.
+     - Line 4: hint line (same content as footer, but entry-specific: lifecycle keys if Todo, etc.).
+   - This replaces the old `status` bar and `cmd` bar in normal mode. Command/search modes overlay line 4.
+
+9. **Footer bar** (1 line, context-sensitive) — `render_footer(f, area, mode, panel_focus)`:
+   - `Mode::Command` → `:{command}_` (yellow).
+   - `Mode::Search`  → `/{query}_` (yellow).
+   - `Mode::TagFilter` → `#{query}_` (yellow).
+   - `Mode::Normal`, `PanelFocus::Left`     → `[j/k] nav  [[]]] tabs  [/] filter  [Tab] panel  [Enter] detail  [t] tasks  [?] help  [q] quit`.
+   - `Mode::Normal`, `PanelFocus::Today`    → `[j/k] nav  [d] done  [c] cancel  [b] block  [Tab] panel  [Esc] inspector`.
+   - `Mode::Normal`, `PanelFocus::Activity` → `[j/k] scroll  [Tab] panel  [Esc] inspector`.
+   - Style: `Color::DarkGray` text on default bg. Key hints styled `Color::Cyan` bold (use multiple `Span`s).
+
+10. **Panel focus navigation** — update `handle_key` in `event_loop.rs`:
+    - `Tab` → `PanelFocus::Left → Today → Activity → Left` (cycle forward).
+    - `BackTab` (Shift+Tab) → reverse cycle.
+    - `h` / `l` while in Today or Activity → jump to Left panel.
+    - `j` / `k` dispatch to whichever panel is focused.
+    - `[` / `]` in Left panel → cycle `App.inspector_tab` (0–3).
+    - `t` → toggle `AppView::Inspector ↔ Tasks` (full-screen task list).
+    - `Esc` from Today or Activity → return focus to Left.
+
+11. **Tasks full-screen view** (`AppView::Tasks`) — minimal redesign:
+    - Full-width `Block` with title `Tasks ({n}/{total}) [s: {filter}]`.
+    - Table-like rows using colored `Span`s: `{status_glyph}  {body:<50}  {project:<15}  {priority:>4}  {when:>8}`.
+    - Footer hints: `[j/k] nav  [d/c/b] lifecycle  [s] status filter  [t] back  [Enter] detail  [?] help`.
+    - Detail strip still renders at the bottom (same 4-line zone).
+    - `t` returns to `AppView::Inspector`.
+
+12. **Wiring and cleanup**:
+    - Remove the old `render_activity` / `render_scratch` / `render_today` / `render_all_tasks` functions (replaced by new implementations).
+    - Update `App::render()` to use the new zone layout and dispatch to new render functions.
+    - Update all `match self.view` and `match self.tasks.focus` arms in `event_loop.rs`.
+    - `App.status: String` field no longer rendered separately — fold into detail strip line 4 or footer.
+    - Ensure `render_detail` popup (the overlay from 4c/4d) is unchanged — still triggered by `Enter`.
+
+**Architecture notes**
+- `theme.rs` exports `Theme`, three `const` presets (`VIOLET`, `GRUVBOX`, `NORD`), and `Theme::from_name(s: &str) -> Theme` (returns `VIOLET` on unknown). Config parsing in `tui/mod.rs` — `theme.rs` has no I/O. Focused border = `theme.accent` everywhere — no separate constant needed.
+- `throbber-widgets-tui` dep is CLI-only (in `braint-cli/Cargo.toml`). Workspace dep declared in root `Cargo.toml`.
+- Detail strip reads `App::selected_entry()` once per render frame, caches as `Option<Entry>`. Avoids double-borrow with list state.
+- `Tabs` widget in ratatui 0.30: `Tabs::new(vec![Line::from("all"), ...]).select(idx).highlight_style(...)`. Divider defaults to `|`; keep default.
+- The activity strip swaps from `Vec<String>` to `Vec<(String, Color)>` — update `ActivityPanel::push()` to include the color.
+- `App.inspector_tab` is independent of `App.kind_filter`. Tab selects which entries populate the left panel; `kind_filter` is removed (the tab replaces it). The `KindFilter` enum can stay for the `is_crud_verb` path but the UI cycling via `f` key is superseded by tab navigation.
+- `time_ago` needs a "now" baseline. Use `std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()` — compare against entry's `created_at_hlc.physical_ms / 1000`.
+
+**Gotchas**
+- `PanelFocus::Activity` + `j/k`: the activity list needs its own scroll offset (`App.activity_scroll: usize`). Use a `ListState` or a plain `usize` offset — plain offset is simpler since activity is view-only.
+- `Tabs` widget renders above the list, consuming ~1 row of the left panel's height. Account for this in the split: render tabs in a `Length(1)` sub-rect at the top of the left panel, list in the remainder.
+- After removing `AppView::Scratch`, grep for all uses of `AppView` in `event_loop.rs` — several key handlers branch on it. Replace with `panel_focus` checks.
+- Entry rows in the left panel: the kind_badge takes 7 chars, status_glyph 2 chars, spaces and separators add up. At 80 cols with 60% left panel = ~48 usable cols. Body preview must truncate aggressively. Compute: `body_width = area.width.saturating_sub(16)` where 16 accounts for glyph+badge+project+time.
+- `time_ago` called every render frame for every visible entry. Keep it cheap — just integer arithmetic on u64, no allocations in the hot path beyond the returned `String`.
+
+**Tips**
+- Implement steps 1–3 first (theme + layout skeleton) without any content. Check column proportions at different terminal widths (`resize` to 80, 120, 200 cols).
+- Step 4 (Tabs): verify the `Tabs` widget API in ratatui 0.30 source before writing code — the exact constructor may differ from 0.29.
+- Use `cargo run -- tui` with the daemon running to visually test during development. The `TestBackend` render tests catch regressions but visual testing catches proportions.
+- The detail strip's 4-line height is intentionally fixed. If body is long, it wraps and the tag line may be pushed off — that's acceptable (tags are also in the popup).
+
+**Definition of done**
+- Inspector layout: left tabbed list + today + activity all visible simultaneously. Proportions: ~60/40 left/right.
+- Detail strip updates without any extra keypress as cursor moves.
+- `[` / `]` cycle kind tabs in left panel. `Tab` / `Shift+Tab` cycle panel focus.
+- Status glyphs and kind badges are colored.
+- `d/c/b` lifecycle works from both left panel (if Todo selected) and today panel.
+- Footer hints are context-sensitive per panel and mode.
+- `t` toggles inspector ↔ tasks full-screen.
+- Existing detail popup overlay (from 4c/4d) still works on `Enter`.
+- Renders without panic at 80 columns. `cargo test` passes.
+
+---
+
+## Phase 4f — Persistent activity log
+
+**Pre-flight check**
+- Phase 4e complete. TUI has Activity panel that shows live events but loses history on restart.
+
+**Goal**
+
+Persist every entry change (create / update / delete) as an immutable row in a new `activity` table. On startup the TUI loads the last 100 activity rows so past deletes and edits are visible across restarts. The live subscription continues to append new events on top.
+
+**Scope**
+- New `activity` table with migration.
+- `Storage::record_activity` + `Storage::list_activity` API.
+- `commit_change` helper in the daemon that writes the activity row then publishes subscription notifications.
+- New protocol types: `ActivityNotification`, `ListActivityRequest/Response`, `METHOD_LIST_ACTIVITY`, `METHOD_NOTIFY_ACTIVITY`.
+- Wire `SubscriptionTopic::RecentActivity` to actually emit `ActivityNotification` frames (it was a stub since Phase 2).
+- TUI: replace `push_historical` with `push_notification`; replace the `list entries since today` workaround with `list_activity`.
+
+**Out of scope**
+- Transactions wrapping entry write + activity write (daemon-wide tx refactor, future).
+- Activity retention / trimming (keeping all rows forever for now).
+- Pagination past the initial 100 rows.
+- Filtering activity by kind / project in the TUI.
+
+**Implementation steps**
+
+1. **Migration** — create `crates/braint-daemon/src/storage/migrations/0003_activity.sql`:
+
+```sql
+CREATE TABLE activity (
+  seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms         INTEGER NOT NULL,
+  change        TEXT NOT NULL,        -- 'created' | 'updated' | 'deleted'
+  entry_id      BLOB NOT NULL,
+  kind          INTEGER NOT NULL,
+  body_preview  TEXT NOT NULL,        -- truncated to 80 chars at write time
+  project       TEXT
+) STRICT;
+
+CREATE INDEX idx_activity_ts ON activity(ts_ms DESC);
+```
+
+Register in `storage/migrations/mod.rs` — the migration runner is table-driven; just append `("0003_activity", include_str!("0003_activity.sql"))`.
+
+`entry_id` is BLOB to match the `entries` table convention (`storage/entry.rs`). No FK — deleted entries must still have activity rows.
+
+2. **Storage API** — add to `storage/mod.rs`:
+   - `pub struct ActivityRow { pub seq: i64, pub ts_ms: i64, pub change: EntryChange, pub entry_id: EntryId, pub kind: EntryKind, pub body_preview: String, pub project: Option<String> }`
+   - `Storage::record_activity(&mut self, change: EntryChange, entry: &Entry) -> Result<()>` — single INSERT; truncates body to 80 chars.
+   - `Storage::list_activity(&self, limit: usize) -> Result<Vec<ActivityRow>>` — `SELECT … ORDER BY seq DESC LIMIT ?`.
+
+3. **Protocol types** — add to `braint-proto/src/method.rs`:
+   - `pub const METHOD_LIST_ACTIVITY: &str = "list/activity";`
+   - `pub const METHOD_NOTIFY_ACTIVITY: &str = "notify/activity";`
+   - `ActivityNotification { seq: i64, ts_ms: i64, change: EntryChange, entry_id: EntryId, kind: EntryKind, body_preview: String, project: Option<String> }`
+   - `ListActivityRequest { limit: Option<usize> }` and `ListActivityResponse { rows: Vec<ActivityNotification> }`
+
+4. **Subscription emitter** — add `SubscriptionManager::publish_activity` in `subscription/mod.rs`: iterates subs whose `topic == RecentActivity`, emits `JsonRpcNotification<ActivityNotification>` with method `METHOD_NOTIFY_ACTIVITY`. Existing `publish` (for `Scratch` topic) is unchanged.
+
+5. **`commit_change` helper** — add to `handler/mod.rs` (or `server/state.rs`):
+   ```rust
+   pub async fn commit_change(state: &DaemonState, change: EntryChange, entry: &Entry) {
+       let _ = state.storage.lock().await.record_activity(change, entry);
+       state.subs.publish(change, entry).await;
+       state.subs.publish_activity(change, entry).await;
+   }
+   ```
+   Replace individual `subs.publish` calls at:
+   - `handler/ingest.rs:90` (Created — primary), `:122` (Created — plugin), `:139` (Updated — plugin)
+   - `handler/confirm.rs:35` (Created — voice confirm)
+   - `handler/mutate.rs:82` (Updated)
+   - `handler/crud.rs:141, 188, 220, 269` (Updated), `:317` (Deleted — entry still in scope after `Storage::delete`)
+
+6. **Server route** — add `METHOD_LIST_ACTIVITY` dispatch in `server/connection.rs` (near line 99–121). Calls `state.storage.lock().await.list_activity(req.limit.unwrap_or(100))`.
+
+7. **TUI** — in `braint-cli/src/tui/app.rs`:
+   - Drop `ActivityPanel::push_historical`.
+   - Add `ActivityPanel::push_notification(&mut self, n: &ActivityNotification)` — formats `+ [kind] preview  ‹id8›` with green/yellow/red color for Created/Updated/Deleted. Insert at index 0 for live events; append (push) for initial load so oldest is at bottom.
+
+8. **TUI event loop** — in `event_loop.rs`:
+   - Add a third subscription on `SubscriptionTopic::RecentActivity` (empty `EntryFilter`) that feeds the activity panel via `push_notification`.
+   - Replace the `LIST entries since today_start_ms` initial load block with `METHOD_LIST_ACTIVITY` (limit 100); iterate response in forward order (index 0 = oldest), call `push_notification` for each.
+   - Remove `today_start_ms` helper (now unused).
+
+**Gotchas**
+
+- **No transaction wrapping**: activity write is a separate `conn.execute` after the entry write. In a crash-between window the entry exists but the activity row is missing. Acceptable at this scale — note it as known limitation.
+- **`RecentActivity` topic was a stub**: it has existed in the `SubscriptionTopic` enum since Phase 2 (`method.rs:88`) but `SubscriptionManager::publish` never routed on it. Phase 4f is when it becomes real. Do not confuse it with the `Scratch` topic subscription already used by the TUI.
+- **Deleted entry in scope**: `handler/crud.rs` delete path fetches the entry, then deletes the DB row, then broadcasts. `record_activity` must run after `Storage::delete` succeeds but still has the in-memory `Entry` struct — that struct is the only source of kind/body after the row is gone.
+- **Activity insert ordering**: `list_activity` returns `ORDER BY seq DESC` (newest first). The TUI initial load must reverse-iterate (or collect and reverse) so oldest rows land at the bottom of the panel and newest at the top, matching the live-event insert-at-0 behavior.
+
+**Definition of done**
+- `cargo test --workspace` passes, including new unit tests for `record_activity`/`list_activity` and the `RecentActivity` subscription emitter.
+- Start daemon, create + update + delete entries in TUI — all three appear in Activity panel with correct `+`/`~`/`-` indicator and color.
+- Quit TUI, reopen — previous session's deleted entries are visible in the Activity panel.
+- `sqlite3 ~/.local/share/braint/braint.db "SELECT seq, change, body_preview FROM activity ORDER BY seq DESC LIMIT 20"` shows rows.
+
+---
+
 ## Phase 5 — Markdown files + notes plugin
 
 **Pre-flight check**
