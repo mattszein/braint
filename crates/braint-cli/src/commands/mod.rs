@@ -1,8 +1,11 @@
 pub mod cancel;
 pub mod confirm;
+pub mod crud;
 pub mod ingest;
+pub mod lifecycle;
+pub mod tasks;
 
-use crate::args::{Cli, Command};
+use crate::args::{Cli, Command, TasksSubcommand};
 use crate::output::OutputMode;
 use braint_proto::Source;
 
@@ -21,6 +24,44 @@ pub async fn dispatch(cli: &Cli) -> crate::error::Result<()> {
         }
         Some(Command::Confirm { pending_id }) => confirm::run(pending_id, &socket, &mode).await,
         Some(Command::Cancel { pending_id }) => cancel::run(pending_id, &socket, &mode).await,
+        Some(Command::Done { entry_id }) => lifecycle::run("done", entry_id, &socket, &mode).await,
+        Some(Command::Block { entry_id }) => {
+            lifecycle::run("block", entry_id, &socket, &mode).await
+        }
+        Some(Command::Unblock { entry_id }) => {
+            lifecycle::run("unblock", entry_id, &socket, &mode).await
+        }
+        Some(Command::View { entry_id }) => crud::view(entry_id, &socket, &mode).await,
+        Some(Command::Update { entry_id, body }) => {
+            crud::update(entry_id, body, &socket, &mode).await
+        }
+        Some(Command::Delete { entry_id }) => crud::delete(entry_id, &socket, &mode).await,
+        Some(Command::Tag { entry_id, tags }) => crud::tag(entry_id, tags, &socket, &mode).await,
+        Some(Command::Untag { entry_id, tags }) => {
+            crud::untag(entry_id, tags, &socket, &mode).await
+        }
+        Some(Command::Retype { entry_id, kind }) => {
+            crud::retype(entry_id, kind, &socket, &mode).await
+        }
+        Some(Command::Tasks { sub }) => match sub {
+            TasksSubcommand::List {
+                project,
+                status,
+                today,
+            } => {
+                tasks::list(
+                    project.as_deref(),
+                    status.as_deref(),
+                    *today,
+                    &socket,
+                    &mode,
+                )
+                .await
+            }
+            TasksSubcommand::Cancel { entry_id } => {
+                lifecycle::run("cancel", entry_id, &socket, &mode).await
+            }
+        },
         None => {
             // No subcommand: check if stdin is a TTY
             if is_terminal::IsTerminal::is_terminal(&std::io::stdin()) {

@@ -9,14 +9,37 @@ use crate::error::{CoreError, Result};
 /// A fully-parsed verb invocation: kind, body, optional project, and tags.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerbInvocation {
-    /// The type of entry this invocation creates.
-    pub kind: EntryKind,
+    /// The verb name, normalized (lowercase, stripped of punctuation).
+    pub verb: String,
+    /// For built-in creation verbs: the kind. `None` for extension (plugin) verbs.
+    pub kind: Option<EntryKind>,
     /// The free-form body text.
     pub body: String,
     /// Optional project assignment.
     pub project: Option<ProjectId>,
     /// Structured and free tags parsed from header tokens.
     pub tags: TagSet,
+    /// Unrecognized header tokens collected when a `--` separator is present.
+    /// Used by CRUD verbs to pass an entry ID before the separator.
+    pub positional: Vec<String>,
+}
+
+/// Returns `true` if `verb` is a lifecycle mutation verb.
+///
+/// Lifecycle verbs route to the mutation handler, not a plugin or creation handler.
+/// They share the same `kind: None` parse result as plugin extension verbs.
+pub fn is_lifecycle_verb(verb: &str) -> bool {
+    matches!(verb, "done" | "cancel" | "block" | "unblock")
+}
+
+/// Returns `true` if `verb` is a CRUD verb.
+///
+/// CRUD verbs route to the crud handler, after lifecycle, before creation.
+pub fn is_crud_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "view" | "update" | "delete" | "tag" | "untag" | "retype"
+    )
 }
 
 /// Known prefix strings that prevent `for <next>` from consuming a project id.
@@ -29,6 +52,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "scope:",
     "repeat:",
     "type:",
+    "kind:",
     "tags:",
     "#",
 ];
@@ -44,7 +68,8 @@ fn has_known_prefix(token: &str) -> bool {
 /// <verb> [header-tokens]* [— | --] [body text]
 /// ```
 ///
-/// The first token (case-insensitive) selects the `EntryKind`.
+/// The first token (case-insensitive) selects the `EntryKind` for built-in verbs.
+/// For unknown verbs, `kind` is `None` and the daemon will route to a plugin.
 /// Everything between the verb and the separator (if any) is the header.
 /// Everything after the separator is the body.
 /// If there is no separator, unrecognized header tokens form the body.
@@ -60,16 +85,13 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
         .chars()
         .filter(|c| !matches!(c, '.' | ',' | '-' | '_'))
         .collect();
+
     let kind = match first_normalized.as_str() {
-        "idea" => EntryKind::Idea,
-        "todo" => EntryKind::Todo,
-        "note" => EntryKind::Note,
-        "capture" => EntryKind::Capture,
-        other => {
-            return Err(CoreError::Verb(format!(
-                "unknown verb: {other}. Expected: idea, todo, note, capture"
-            )));
-        }
+        "idea" => Some(EntryKind::Idea),
+        "todo" => Some(EntryKind::Todo),
+        "note" => Some(EntryKind::Note),
+        "capture" => Some(EntryKind::Idea),
+        _ => None,
     };
 
     // Find separator index (the token that is exactly "—" or "--")
@@ -90,6 +112,7 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
     let mut principal: Vec<PrincipalTag> = Vec::new();
     let mut free: Vec<String> = Vec::new();
     let mut body_accum: Vec<&str> = Vec::new();
+    let mut positional: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < header_tokens.len() {
@@ -128,6 +151,8 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
             principal.push(PrincipalTag::Repeat(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("type:") {
             principal.push(PrincipalTag::Type(val.to_string()));
+        } else if let Some(val) = tok.strip_prefix("kind:") {
+            principal.push(PrincipalTag::Kind(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("tags:") {
             for tag in val.split(',') {
                 let t = tag.trim();
@@ -142,7 +167,7 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
         } else {
             // unrecognized token
             if has_separator {
-                // silently drop
+                positional.push(tok.to_string());
             } else {
                 body_accum.push(tok);
             }
@@ -159,9 +184,11 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
     };
 
     Ok(VerbInvocation {
+        verb: first_normalized,
         kind,
         body,
         project,
         tags: TagSet { principal, free },
+        positional,
     })
 }

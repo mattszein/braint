@@ -32,7 +32,7 @@ pub async fn handle_confirm(
         .save(&entry)
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
 
-    state.subs.publish(EntryChange::Created, &entry).await;
+    state.commit_change(EntryChange::Created, &entry).await;
 
     Ok(ConfirmResponse { entry_id })
 }

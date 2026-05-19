@@ -24,7 +24,6 @@ pub enum EntryKind {
     Idea,
     Todo,
     Note,
-    Capture,
 }
 
 /// Hybrid Logical Clock: (physical_ms, logical, device_id).
@@ -83,6 +82,9 @@ pub enum PrincipalTag {
     Scope(String),
     Repeat(String),
     Type(String),
+    /// Carries a kind-change intent through the verb grammar (used by `update` and `retype`).
+    /// Value is the serde snake_case name: "idea", "todo", "note", "capture".
+    Kind(String),
 }
 
 impl PrincipalTag {
@@ -95,6 +97,7 @@ impl PrincipalTag {
             Self::Scope(_) => "scope",
             Self::Repeat(_) => "repeat",
             Self::Type(_) => "type",
+            Self::Kind(_) => "kind",
         }
     }
 
@@ -106,7 +109,8 @@ impl PrincipalTag {
             | Self::Due(v)
             | Self::Scope(v)
             | Self::Repeat(v)
-            | Self::Type(v) => v,
+            | Self::Type(v)
+            | Self::Kind(v) => v,
         }
     }
 }

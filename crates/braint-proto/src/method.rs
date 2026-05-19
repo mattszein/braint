@@ -3,12 +3,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const METHOD_INGEST: &str = "ingest";
+pub const METHOD_PLUGIN_VERB: &str = "plugin.verb";
 pub const METHOD_CONFIRM: &str = "confirm";
 pub const METHOD_CANCEL: &str = "cancel";
 pub const METHOD_SUBSCRIBE: &str = "subscribe";
 pub const METHOD_UNSUBSCRIBE: &str = "unsubscribe";
 pub const METHOD_LIST: &str = "list";
+pub const METHOD_LIST_ACTIVITY: &str = "list.activity";
 pub const METHOD_NOTIFY_ENTRY_CHANGED: &str = "notify.entry_changed";
+pub const METHOD_NOTIFY_ACTIVITY: &str = "notify.activity";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestRequest {
@@ -140,4 +143,26 @@ pub struct EntryChangeNotification {
     pub subscription_id: SubscriptionId,
     pub change: EntryChange,
     pub entry: Entry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityNotification {
+    pub subscription_id: SubscriptionId,
+    pub seq: i64,
+    pub ts_ms: i64,
+    pub change: EntryChange,
+    pub entry_id: EntryId,
+    pub kind: EntryKind,
+    pub body_preview: String,
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ListActivityRequest {
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListActivityResponse {
+    pub rows: Vec<ActivityNotification>,
 }

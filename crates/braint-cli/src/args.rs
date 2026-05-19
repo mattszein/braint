@@ -72,4 +72,85 @@ pub enum Command {
         /// The pending entry UUID
         pending_id: String,
     },
+    /// Mark a todo as done
+    Done {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Block a todo (mark as blocked)
+    Block {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Unblock a todo
+    Unblock {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// View an entry's details
+    View {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Update an entry's body text
+    Update {
+        /// The entry UUID
+        entry_id: String,
+        /// New body text
+        body: String,
+    },
+    /// Delete an entry permanently
+    Delete {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Add tags to an entry (e.g. status:done #foo priority:high)
+    Tag {
+        /// The entry UUID
+        entry_id: String,
+        /// Tags to add (e.g. status:done #foo)
+        #[arg(required = true)]
+        tags: Vec<String>,
+    },
+    /// Remove tags from an entry (e.g. status:done #foo)
+    Untag {
+        /// The entry UUID
+        entry_id: String,
+        /// Tags to remove (e.g. status:done #foo)
+        #[arg(required = true)]
+        tags: Vec<String>,
+    },
+    /// Change the kind of an entry (idea, todo, note, capture)
+    Retype {
+        /// The entry UUID
+        entry_id: String,
+        /// New kind: idea, todo, note, or capture
+        kind: String,
+    },
+    /// Task management subcommands
+    Tasks {
+        #[command(subcommand)]
+        sub: TasksSubcommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum TasksSubcommand {
+    /// List todos with optional filters
+    List {
+        /// Filter by project
+        #[arg(long)]
+        project: Option<String>,
+        /// Filter by status (open, done, cancelled, blocked)
+        #[arg(long)]
+        status: Option<String>,
+        /// Show only tasks tagged when:today
+        #[arg(long)]
+        today: bool,
+    },
+    /// Cancel a todo (lifecycle mutation)
+    Cancel {
+        /// The entry UUID
+        entry_id: String,
+    },
 }
