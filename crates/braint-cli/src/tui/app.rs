@@ -11,12 +11,11 @@ use ratatui::{
 };
 use throbber_widgets_tui::{Throbber, ThrobberState};
 
-use tachyonfx::EffectManager;
 use super::effects::{
-    EffectId, border_glow_effect, overlay_open_effect,
-    tab_change_effect, title_pulse_effect,
+    EffectId, border_glow_effect, overlay_open_effect, tab_change_effect, title_pulse_effect,
 };
 use super::theme::{self, Theme, VIOLET};
+use tachyonfx::EffectManager;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -146,7 +145,11 @@ impl ScratchPanel {
         if count == 0 {
             return;
         }
-        let i = self.list_state.selected().map(|i| (i + 1) % count).unwrap_or(0);
+        let i = self
+            .list_state
+            .selected()
+            .map(|i| (i + 1) % count)
+            .unwrap_or(0);
         self.list_state.select(Some(i));
     }
 
@@ -302,7 +305,11 @@ impl TasksPanel {
         if len == 0 {
             return;
         }
-        let i = self.today_state.selected().map(|i| (i + 1) % len).unwrap_or(0);
+        let i = self
+            .today_state
+            .selected()
+            .map(|i| (i + 1) % len)
+            .unwrap_or(0);
         self.today_state.select(Some(i));
     }
 
@@ -324,7 +331,11 @@ impl TasksPanel {
         if len == 0 {
             return;
         }
-        let i = self.all_state.selected().map(|i| (i + 1) % len).unwrap_or(0);
+        let i = self
+            .all_state
+            .selected()
+            .map(|i| (i + 1) % len)
+            .unwrap_or(0);
         self.all_state.select(Some(i));
     }
 
@@ -362,7 +373,9 @@ impl TasksPanel {
 
     pub fn panel_selected_entry(&self) -> Option<&Entry> {
         let entries = self.panel_entries(self.date_filter);
-        self.panel_state.selected().and_then(|i| entries.get(i).copied())
+        self.panel_state
+            .selected()
+            .and_then(|i| entries.get(i).copied())
     }
 
     pub fn nav_next_panel(&mut self) {
@@ -370,7 +383,11 @@ impl TasksPanel {
         if len == 0 {
             return;
         }
-        let i = self.panel_state.selected().map(|i| (i + 1) % len).unwrap_or(0);
+        let i = self
+            .panel_state
+            .selected()
+            .map(|i| (i + 1) % len)
+            .unwrap_or(0);
         self.panel_state.select(Some(i));
     }
 
@@ -465,7 +482,10 @@ impl App {
     }
 
     pub fn tick_status(&mut self) {
-        if self.status_expires.is_some_and(|exp| std::time::Instant::now() >= exp) {
+        if self
+            .status_expires
+            .is_some_and(|exp| std::time::Instant::now() >= exp)
+        {
             self.status.clear();
             self.status_expires = None;
         }
@@ -618,7 +638,8 @@ impl App {
 
         // Process all active effects on the final buffer.
         let fx_elapsed = tachyonfx::Duration::from_millis(elapsed.as_millis() as u32);
-        self.effects.process_effects(fx_elapsed, f.buffer_mut(), size);
+        self.effects
+            .process_effects(fx_elapsed, f.buffer_mut(), size);
     }
 
     fn render_topbar(&mut self, f: &mut Frame, area: Rect) {
@@ -635,10 +656,7 @@ impl App {
                     .fg(self.theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                " · inspector",
-                Style::default().fg(Color::DarkGray),
-            ),
+            Span::styled(" · inspector", Style::default().fg(Color::DarkGray)),
         ];
 
         if !self.search_query.is_empty() {
@@ -660,10 +678,7 @@ impl App {
             ));
         }
 
-        f.render_widget(
-            Paragraph::new(Line::from(spans)),
-            chunks[0],
-        );
+        f.render_widget(Paragraph::new(Line::from(spans)), chunks[0]);
 
         if self.daemon_ok {
             f.render_widget(
@@ -671,8 +686,7 @@ impl App {
                 chunks[1],
             );
         } else {
-            let throbber = Throbber::default()
-                .throbber_style(Style::default().fg(Color::Yellow));
+            let throbber = Throbber::default().throbber_style(Style::default().fg(Color::Yellow));
             f.render_stateful_widget(throbber, chunks[1], &mut self.throbber_state);
         }
     }
@@ -693,7 +707,7 @@ impl App {
         self.render_activity_panel(f, right[1]);
     }
 
-        /// Materialize pending pane effects (BorderGlow, TitlePulse, TabChange) for `area`.
+    /// Materialize pending pane effects (BorderGlow, TitlePulse, TabChange) for `area`.
     /// Only applies to focused pane where the Rect is now known.
     fn materialize_pane_effects(&mut self, area: Rect, focused: bool) {
         let accent = self.theme.accent;
@@ -703,7 +717,7 @@ impl App {
             match id {
                 EffectId::BorderGlow if focused => to_materialize.push(EffectId::BorderGlow),
                 EffectId::TitlePulse if focused => to_materialize.push(EffectId::TitlePulse),
-                EffectId::TabChange  if focused => to_materialize.push(EffectId::TabChange),
+                EffectId::TabChange if focused => to_materialize.push(EffectId::TabChange),
                 _ => {}
             }
         }
@@ -712,15 +726,32 @@ impl App {
             self.pending_effects.retain(|k| *k != id);
             match id {
                 EffectId::BorderGlow => {
-                    self.effects.add_unique_effect(EffectId::BorderGlow, border_glow_effect(accent, area));
+                    self.effects
+                        .add_unique_effect(EffectId::BorderGlow, border_glow_effect(accent, area));
                 }
                 EffectId::TitlePulse => {
-                    let title_area = Rect { x: area.x, y: area.y, width: area.width.min(24), height: 1 };
-                    self.effects.add_unique_effect(EffectId::TitlePulse, title_pulse_effect(accent).with_area(title_area));
+                    let title_area = Rect {
+                        x: area.x,
+                        y: area.y,
+                        width: area.width.min(24),
+                        height: 1,
+                    };
+                    self.effects.add_unique_effect(
+                        EffectId::TitlePulse,
+                        title_pulse_effect(accent).with_area(title_area),
+                    );
                 }
                 EffectId::TabChange => {
-                    let tab_area = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: 1 };
-                    self.effects.add_unique_effect(EffectId::TabChange, tab_change_effect().with_area(tab_area));
+                    let tab_area = Rect {
+                        x: area.x + 1,
+                        y: area.y + 1,
+                        width: area.width.saturating_sub(2),
+                        height: 1,
+                    };
+                    self.effects.add_unique_effect(
+                        EffectId::TabChange,
+                        tab_change_effect().with_area(tab_area),
+                    );
                 }
                 _ => {}
             }
@@ -763,11 +794,7 @@ impl App {
         let tabs = Tabs::new(tab_titles)
             .select(self.inspector_tab)
             .style(Style::default().fg(Color::DarkGray))
-            .highlight_style(
-                Style::default()
-                    .fg(accent)
-                    .add_modifier(Modifier::BOLD),
-            )
+            .highlight_style(Style::default().fg(accent).add_modifier(Modifier::BOLD))
             .divider("│");
         f.render_widget(tabs, inner_chunks[0]);
 
@@ -813,17 +840,24 @@ impl App {
                 let ago = theme::time_ago(e.created_at.physical_ms);
 
                 // First tag chip: principal first, then free.
-                let first_tag: Option<Span> = e.tags.principal.first().map(|t| {
-                    Span::styled(
-                        format!(" {}:{} ", t.prefix(), t.value()),
-                        Style::default().bg(theme_secondary).fg(Color::Black),
-                    )
-                }).or_else(|| e.tags.free.first().map(|f| {
-                    Span::styled(
-                        format!(" #{f} "),
-                        Style::default().bg(Color::DarkGray).fg(Color::White),
-                    )
-                }));
+                let first_tag: Option<Span> = e
+                    .tags
+                    .principal
+                    .first()
+                    .map(|t| {
+                        Span::styled(
+                            format!(" {}:{} ", t.prefix(), t.value()),
+                            Style::default().bg(theme_secondary).fg(Color::Black),
+                        )
+                    })
+                    .or_else(|| {
+                        e.tags.free.first().map(|f| {
+                            Span::styled(
+                                format!(" #{f} "),
+                                Style::default().bg(Color::DarkGray).fg(Color::White),
+                            )
+                        })
+                    });
 
                 let mut spans = vec![
                     Span::raw(" "),
@@ -838,7 +872,10 @@ impl App {
                     spans.push(chip);
                 }
                 spans.push(Span::styled(proj, Style::default().fg(theme_secondary)));
-                spans.push(Span::styled(format!(" {ago}"), Style::default().fg(Color::DarkGray)));
+                spans.push(Span::styled(
+                    format!(" {ago}"),
+                    Style::default().fg(Color::DarkGray),
+                ));
                 let line = Line::from(spans);
                 ListItem::new(line)
             })
@@ -904,8 +941,7 @@ impl App {
 
         if panel_len == 0 {
             f.render_widget(
-                Paragraph::new("  Nothing here.")
-                    .style(Style::default().fg(Color::DarkGray)),
+                Paragraph::new("  Nothing here.").style(Style::default().fg(Color::DarkGray)),
                 list_area,
             );
             return;
@@ -950,10 +986,7 @@ impl App {
                     Span::styled(glyph, Style::default().fg(glyph_color)),
                     Span::raw(" "),
                     Span::raw(body),
-                    Span::styled(
-                        format!(" {priority}"),
-                        Style::default().fg(Color::DarkGray),
-                    ),
+                    Span::styled(format!(" {priority}"), Style::default().fg(Color::DarkGray)),
                 ]);
                 ListItem::new(line)
             })
@@ -1013,7 +1046,11 @@ impl App {
         let title = match self.cursor_entry() {
             Some(e) => {
                 let id_str = e.id.to_string();
-                format!(" {} · {} ", crate::tui::theme::kind_badge(e.kind), &id_str[..8])
+                format!(
+                    " {} · {} ",
+                    crate::tui::theme::kind_badge(e.kind),
+                    &id_str[..8]
+                )
             }
             None => " Detail ".to_string(),
         };
@@ -1042,11 +1079,7 @@ impl App {
         let glyph_color = self.theme.status_color(status_str);
         let badge = theme::kind_badge(entry.kind);
         let badge_color = self.theme.kind_color(entry.kind);
-        let proj = entry
-            .project
-            .as_ref()
-            .map(|p| p.0.as_str())
-            .unwrap_or("—");
+        let proj = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
         let id_str = entry.id.to_string();
         let id_short = &id_str[..8];
         let created_ago = theme::time_ago(entry.created_at.physical_ms);
@@ -1062,8 +1095,10 @@ impl App {
             "  [Enter] detail  [Tab] tabs  [^h/l] panel  [/] filter  [#] tags"
         };
 
-        let mut tag_spans: Vec<Span> =
-            vec![Span::styled("  Tags: ", Style::default().fg(Color::DarkGray))];
+        let mut tag_spans: Vec<Span> = vec![Span::styled(
+            "  Tags: ",
+            Style::default().fg(Color::DarkGray),
+        )];
         if entry.tags.principal.is_empty() && entry.tags.free.is_empty() {
             tag_spans.push(Span::styled("—", Style::default().fg(Color::DarkGray)));
         } else {
@@ -1125,8 +1160,7 @@ impl App {
                     _ => unreachable!(),
                 };
                 f.render_widget(
-                    Paragraph::new(text)
-                        .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                    Paragraph::new(text).style(Style::default().fg(Color::Yellow).bg(Color::Black)),
                     area,
                 );
                 return;
@@ -1134,8 +1168,7 @@ impl App {
             Mode::GlobalFilter => {
                 let text = format!("  *\"{}_\"", self.global_filter);
                 f.render_widget(
-                    Paragraph::new(text)
-                        .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                    Paragraph::new(text).style(Style::default().fg(Color::Yellow).bg(Color::Black)),
                     area,
                 );
                 return;
@@ -1159,23 +1192,15 @@ impl App {
 
         // Normal hints: accent bg, black text — vim-style statusbar.
         let text = match self.panel_focus {
-            PanelFocus::Left => {
-                " j/k  Tab/] tabs  / search  * global  ^h/l panel  ? help  :q quit"
-            }
+            PanelFocus::Left => " j/k  Tab/] tabs  / search  * global  ^h/l panel  ? help  :q quit",
             PanelFocus::Today => {
                 " j/k  d done  c cancel  b block  s status  w when  ^h left  ^j activity  Esc back"
             }
-            PanelFocus::Activity => {
-                " j/k scroll  ^k today  ^h left  Esc back  :q quit"
-            }
+            PanelFocus::Activity => " j/k scroll  ^k today  ^h left  Esc back  :q quit",
         };
 
         f.render_widget(
-            Paragraph::new(text).style(
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(self.theme.accent),
-            ),
+            Paragraph::new(text).style(Style::default().fg(Color::Black).bg(self.theme.accent)),
             area,
         );
     }
@@ -1187,7 +1212,8 @@ impl App {
         // Materialize help-open effect.
         if self.pending_effects.contains(&EffectId::HelpOpen) {
             self.pending_effects.retain(|k| *k != EffectId::HelpOpen);
-            self.effects.add_unique_effect(EffectId::HelpOpen, overlay_open_effect().with_area(popup));
+            self.effects
+                .add_unique_effect(EffectId::HelpOpen, overlay_open_effect().with_area(popup));
         }
         let help_text = vec![
             Line::from(vec![Span::styled(
@@ -1241,7 +1267,10 @@ impl App {
         // Materialize overlay-open effect.
         if self.pending_effects.contains(&EffectId::OverlayOpen) {
             self.pending_effects.retain(|k| *k != EffectId::OverlayOpen);
-            self.effects.add_unique_effect(EffectId::OverlayOpen, overlay_open_effect().with_area(popup));
+            self.effects.add_unique_effect(
+                EffectId::OverlayOpen,
+                overlay_open_effect().with_area(popup),
+            );
         }
 
         let status_str = entry_status(entry);
@@ -1254,21 +1283,33 @@ impl App {
 
         // Build tag chips: principal tags with secondary bg, free tags with DarkGray bg.
         let tag_chips: Vec<Span> = {
-            let mut spans: Vec<Span> = vec![Span::styled("  Tags:    ", Style::default().fg(Color::DarkGray))];
+            let mut spans: Vec<Span> = vec![Span::styled(
+                "  Tags:    ",
+                Style::default().fg(Color::DarkGray),
+            )];
             let secondary = self.theme.secondary;
             let mut any = false;
             if let Some(p) = &entry.project {
-                spans.push(Span::styled(format!(" project:{} ", p.0), Style::default().bg(secondary).fg(Color::Black)));
+                spans.push(Span::styled(
+                    format!(" project:{} ", p.0),
+                    Style::default().bg(secondary).fg(Color::Black),
+                ));
                 spans.push(Span::raw(" "));
                 any = true;
             }
             for t in &entry.tags.principal {
-                spans.push(Span::styled(format!(" {}:{} ", t.prefix(), t.value()), Style::default().bg(secondary).fg(Color::Black)));
+                spans.push(Span::styled(
+                    format!(" {}:{} ", t.prefix(), t.value()),
+                    Style::default().bg(secondary).fg(Color::Black),
+                ));
                 spans.push(Span::raw(" "));
                 any = true;
             }
             for ft in &entry.tags.free {
-                spans.push(Span::styled(format!(" #{ft} "), Style::default().bg(Color::DarkGray).fg(Color::White)));
+                spans.push(Span::styled(
+                    format!(" #{ft} "),
+                    Style::default().bg(Color::DarkGray).fg(Color::White),
+                ));
                 spans.push(Span::raw(" "));
                 any = true;
             }
@@ -1381,8 +1422,7 @@ fn entry_matches_tag_filter(entry: &Entry, filter: &str) -> bool {
             .to_lowercase()
             .contains(&lower)
     }) || entry.tags.free.iter().any(|f| {
-        format!("#{f}").to_lowercase().contains(&lower)
-            || f.to_lowercase().contains(&lower)
+        format!("#{f}").to_lowercase().contains(&lower) || f.to_lowercase().contains(&lower)
     })
 }
 

@@ -4,8 +4,8 @@ use crate::{handler, server::state::DaemonState, subscription::ConnectionId};
 use braint_client::framing::{read_frame, write_frame};
 use braint_proto::{
     CancelRequest, ConfirmRequest, IngestRequest, JsonRpcError, JsonRpcResponse,
-    ListActivityRequest, ListRequest, METHOD_CANCEL, METHOD_CONFIRM, METHOD_INGEST,
-    METHOD_LIST, METHOD_LIST_ACTIVITY, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, SubscribeRequest,
+    ListActivityRequest, ListRequest, METHOD_CANCEL, METHOD_CONFIRM, METHOD_INGEST, METHOD_LIST,
+    METHOD_LIST_ACTIVITY, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, SubscribeRequest,
     UnsubscribeRequest,
 };
 use interprocess::local_socket::tokio::prelude::*;

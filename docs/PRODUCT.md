@@ -29,13 +29,13 @@ You speak, type, or click a thought — it lands. Untriaged stuff sits in scratc
 - **Cargo workspace** with crates: `proto`, `core`, `client`, `daemon`, `cli`, `plugin-sdk`, `plugin-hello`
 - **Local IPC**: JSON-RPC 2.0 over UDS (`interprocess`), length-prefixed framing
 - **SQLite storage** (`rusqlite`, WAL mode) with migrations
-- **Verb grammar**: `idea`, `todo`, `note`, `capture`, `done`, `cancel`, `block`, `unblock`, `update`, `delete`, `tag`, `untag`, `view`, `retype`
+- **Verb grammar**: `idea`, `todo`, `note`, `capture` (alias for `idea`), `done`, `cancel`, `block`, `unblock`, `update`, `delete`, `tag`, `untag`, `view`, `retype`
 - **Principal tags**: `project:`, `type:`, `status:`, `priority:`, `when:`, `due:`, `scope:`, `repeat:`
 - **Free tags** via `#tag`
 - **Voice integration** via Voxtype (Route A — direct; Route B — LLM via MCP)
 - **Confirmation flow** for voice input
 - **Streaming subscriptions** (`Scratch` + `RecentActivity` topics)
-- **TUI inspector** (`ratatui`): Inspector layout (topbar, left/today/activity panels, detail strip, footer), themes (violet/gruvbox/nord), search, filters, detail overlay, tag add/remove, kind cycle
+- **TUI inspector** (`ratatui`): Inspector layout (topbar, left/today/activity panels, detail strip, footer), themes (violet/gruvbox/nord), search, filters, global filter, detail overlay, tag add/remove, kind cycle, animations (`tachyonfx`)
 - **Plugin infrastructure**: subprocess JSON-RPC, `--manifest` flag, lifecycle (crash detection, restart, graceful shutdown), governance (verb uniqueness, event namespacing)
 - **Activity log** (append-only, separate from `entries` table)
 

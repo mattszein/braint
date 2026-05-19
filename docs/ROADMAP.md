@@ -14,6 +14,7 @@
 | 4d | TUI tag/untag, kind edit, tag filter |
 | 4e | TUI redesign — Inspector layout, themes, PanelFocus |
 | 4f | Persistent activity log + subscription wiring |
+| 4g | TUI animations + effects (`tachyonfx`)
 
 ## Upcoming Phases
 

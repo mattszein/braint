@@ -154,9 +154,9 @@ async fn handle_retype(
     let id_str = parts
         .next()
         .ok_or_else(|| JsonRpcError::new(ERR_PARSE, "retype: expected entry ID"))?;
-    let kind_str = parts.next().ok_or_else(|| {
-        JsonRpcError::new(ERR_PARSE, "retype: expected kind (idea todo note)")
-    })?;
+    let kind_str = parts
+        .next()
+        .ok_or_else(|| JsonRpcError::new(ERR_PARSE, "retype: expected kind (idea todo note)"))?;
 
     let id = parse_id(id_str)?;
     let new_kind = parse_kind(kind_str)?;

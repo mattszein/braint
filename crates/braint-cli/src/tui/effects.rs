@@ -1,12 +1,12 @@
 use std::time::Instant;
 
-use ratatui::{layout::{Margin, Rect}, style::{Color, Style}};
+use ratatui::{
+    layout::{Margin, Rect},
+    style::{Color, Style},
+};
 use tachyonfx::{
-    CellFilter, Effect, Interpolation,
-    color_from_hsl, color_to_hsl,
-    ColorSpace,
-    fx, fx::EvolveSymbolSet,
-    pattern::RadialPattern,
+    CellFilter, ColorSpace, Effect, Interpolation, color_from_hsl, color_to_hsl, fx,
+    fx::EvolveSymbolSet, pattern::RadialPattern,
 };
 
 /// Keys for tachyonfx's EffectManager — unique effects replace prior ones with same key.
@@ -50,16 +50,31 @@ impl ColorCycle {
 pub fn select_category_color_cycle(base_color: Color, length_multiplier: usize) -> ColorCycle {
     let step = 7 * length_multiplier;
     let (h, s, l) = color_to_hsl(&base_color);
-    let dark  = color_from_hsl(h, s, 40.0);
+    let dark = color_from_hsl(h, s, 40.0);
     let light = color_from_hsl(h, s, 80.0);
-    ColorCycle::new(base_color, &[
-        (4 * length_multiplier, dark),
-        (2 * length_multiplier, light),
-        (4 * length_multiplier, color_from_hsl((h - 25.0).rem_euclid(360.0), s,              (l + 10.0).min(100.0))),
-        (step,                  color_from_hsl(h,                             (s - 20.0).max(0.0), (l + 10.0).min(100.0))),
-        (step,                  color_from_hsl((h + 25.0) % 360.0,            s,              (l + 10.0).min(100.0))),
-        (step,                  color_from_hsl(h,                             (s + 20.0).min(100.0), (l + 10.0).min(100.0))),
-    ])
+    ColorCycle::new(
+        base_color,
+        &[
+            (4 * length_multiplier, dark),
+            (2 * length_multiplier, light),
+            (
+                4 * length_multiplier,
+                color_from_hsl((h - 25.0).rem_euclid(360.0), s, (l + 10.0).min(100.0)),
+            ),
+            (
+                step,
+                color_from_hsl(h, (s - 20.0).max(0.0), (l + 10.0).min(100.0)),
+            ),
+            (
+                step,
+                color_from_hsl((h + 25.0) % 360.0, s, (l + 10.0).min(100.0)),
+            ),
+            (
+                step,
+                color_from_hsl(h, (s + 20.0).min(100.0), (l + 10.0).min(100.0)),
+            ),
+        ],
+    )
 }
 
 // ── Effect constructors ───────────────────────────────────────────────────────
@@ -81,16 +96,22 @@ pub fn border_glow_effect(base_color: Color, area: Rect) -> Effect {
             }
         };
 
-        (area.x..area.right()).enumerate()
+        (area.x..area.right())
+            .enumerate()
             .for_each(|(i, x)| paint((x, area.y), i));
         let off1 = area.width as usize;
-        (area.y + 1..area.bottom() - 1).enumerate()
+        (area.y + 1..area.bottom() - 1)
+            .enumerate()
             .for_each(|(i, y)| paint((area.right() - 1, y), off1 + i));
         let off2 = off1 + area.height.saturating_sub(2) as usize;
-        (area.x..area.right()).rev().enumerate()
+        (area.x..area.right())
+            .rev()
+            .enumerate()
             .for_each(|(i, x)| paint((x, area.bottom() - 1), off2 + i));
         let off3 = off2 + area.width as usize;
-        (area.y + 1..area.bottom()).rev().enumerate()
+        (area.y + 1..area.bottom())
+            .rev()
+            .enumerate()
             .for_each(|(i, y)| paint((area.x, y), off3 + i));
     })
     .with_area(area);
@@ -109,8 +130,11 @@ pub fn overlay_open_effect() -> Effect {
         .fg(Color::from_u32(0x32302F))
         .bg(Color::from_u32(0x1D2021));
     let pattern = RadialPattern::center().with_transition_width(20.0);
-    fx::evolve_into((EvolveSymbolSet::Shaded, style), (1500, Interpolation::CubicOut))
-        .with_pattern(pattern)
+    fx::evolve_into(
+        (EvolveSymbolSet::Shaded, style),
+        (1500, Interpolation::CubicOut),
+    )
+    .with_pattern(pattern)
 }
 
 /// One-shot title pulse: fade foreground to accent and back.

@@ -19,7 +19,7 @@
 | Framing | 4-byte big-endian length prefix |
 | Database | rusqlite (bundled), WAL mode |
 | CLI output | Human default; `--json` → NDJSON |
-| TUI | ratatui + crossterm |
+| TUI | ratatui + crossterm + tachyonfx |
 | MCP | rmcp (Streamable HTTP, embedded in daemon) |
 | File watch | notify |
 | Config | TOML in XDG config dir |
@@ -70,12 +70,14 @@ Pure business logic. No SQLite, no sockets, no tokio.
 
 ```
 src/
-├── lib.rs      # Re-export submodules
-├── error.rs    # CoreError (ParseError, ValidationError, ...)
-├── parse.rs    # Text → Entry (parse_ingest, parse_verb, ...)
-├── clock.rs    # HLC generation, device ID handling
-├── filter.rs   # focus_filter, query builders
-└── view.rs     # Read-only views over Entry (TaskView, ...)
+├── lib.rs          # Re-export submodules
+├── error.rs        # CoreError (ParseError, ValidationError, ...)
+├── parse/
+│   ├── mod.rs      # parse_ingest, parse_verb re-exports
+│   └── verb.rs     # Verb grammar parser
+├── clock.rs        # HLC generation, device ID handling
+├── filter.rs       # focus_filter, query builders
+└── view.rs         # Read-only views over Entry (TaskView, ...)
 ```
 
 Rules:
@@ -164,9 +166,9 @@ src/
     ├── app.rs          # App state: panels, focus, mode, theme
     ├── event_loop.rs   # tokio::select! on crossterm + notifications
     ├── theme.rs        # Theme struct, presets, color helpers
-    ├── panels/         # One file per panel
+    ├── panels/         # Panel state modules
+    │   ├── mod.rs
     │   ├── scratch.rs
-    │   ├── today.rs
     │   └── activity.rs
     └── widgets/        # Reusable ratatui components
         └── header.rs
@@ -181,23 +183,21 @@ Rules:
 
 ### braint-plugin-sdk — The plugin author layer
 
-Everything a plugin author needs. Subprocess plumbing, manifest generation, macros.
+Everything a plugin author needs. Subprocess plumbing, manifest generation, builder API.
 
 ```
 src/
-├── lib.rs          # Re-export all public symbols
+├── lib.rs          # Plugin struct, dispatch loop, --manifest handling
 ├── error.rs        # PluginSdkError
-├── transport.rs    # JSON-RPC over stdio framing
-├── manifest.rs     # PluginManifest type, generation helpers
-├── router.rs       # Route incoming JSON-RPC to user-defined handlers
-└── macro.rs        # #[verb], #[on_event] proc-macro stubs
+└── transport.rs    # JSON-RPC over stdio framing
 ```
 
 Rules:
 
 - Shares framing logic with `client` (copy, don't depend — plugins shouldn't depend on client crate).
-- Manifest generated at compile time from attribute macros.
+- Builder API: `Plugin::new("name", "0.1.0").verb("verb_name", "description", takes_entry_id, handler).run()`
 - `--manifest` flag built-in: if argv contains `--manifest`, print manifest JSON and exit before user code runs.
+- No proc macros. Manifest is built at runtime from the `Plugin` builder calls.
 
 ## Naming Conventions
 
@@ -319,10 +319,9 @@ let entry = an_entry().with_body("explore CRDTs").build();
 - **Core features** (creation, lifecycle, query, state, interactive flows) are built into the daemon, not plugins. Core is the product.
 - **Plugins** are optional extensions: crypto, learning, news, ai-router, weather, etc.
 - **Governance:**
-  - Event topics namespaced to plugin name (`crypto.*`)
-  - Verb name uniqueness across all plugins
-  - Kind ownership declared in manifest
-  - API version check at load time
+  - Verb name uniqueness across all plugins (enforced)
+  - API version check at load time (enforced)
+  - Event topic namespacing and kind ownership are declared in the manifest but not yet enforced in code (Phase 6+)
 - **One tier:** no distinction between "system" and "external" plugins. Bundled and user plugin directories use the same loader.
 
 ### Verb Taxonomy
@@ -331,7 +330,7 @@ let entry = an_entry().with_body("explore CRDTs").build();
 |----------|----------|-------|
 | Creation | `idea`, `todo`, `note`, `capture` | Core |
 | Lifecycle | `done`, `cancel`, `block`, `unblock` | Core |
-| Universal mutation | `update`, `tag`, `move`, `delete` | Core |
+| Universal mutation | `update`, `tag`, `delete` | Core |
 | Query | `find`, `list` | Core |
 | State | `focus`, `unfocus` | Core |
 | Interactive flow | `triage`, `breakdown` | Core |
@@ -388,8 +387,12 @@ In-process pub/sub. Plugins publish on namespaced topics; subscribers receive; h
 
 - Layout: `topbar(1) | body(Min) | detail_strip(6) | footer(1)`
 - Body split: left 60% | right 40%; right splits today 50% / activity 50%
+- Left panel: tabbed entry list (`all` / `scratch` / `notes` / `ideas`) with `Tabs` widget
 - Theme: `accent` = active border = statusbar background. No separate `border_active` field.
 - Panels need both initial `list` RPC (snapshot) + subscription (live updates). Subscriptions alone are empty on startup.
+- Search (`/`): client-side body/project substring filter
+- Tag filter (`#`): client-side tag substring filter
+- Global filter (`*`): filters all views simultaneously
 - Detail overlay: `Enter` opens full-screen; `d/c/b` lifecycle; `D` delete confirm; `+` tag add; `-` tag remove; `K` cycle kind; `e` edit body
 
 ### Storage
@@ -430,7 +433,20 @@ In-process pub/sub. Plugins publish on namespaced topics; subscribers receive; h
 - `// SAFETY:` for every `unsafe` block (should be very few).
 - `// TODO(phase-N):` for deferred work, with phase number.
 - `// NOTE:` for non-obvious invariants.
-- We should avoid unwrap and write better code with Rust
+- No `.unwrap()` or `.expect()` in library code except for truly impossible invariants.
+
+## Pre-Merge Checklist
+
+Before opening a PR or marking a phase complete, run the same checks CI runs:
+
+```bash
+cargo build --workspace
+cargo test --workspace
+cargo clippy --workspace -- -D warnings
+cargo fmt -- --check
+```
+
+CI runs on Ubuntu and macOS. If you only develop on one OS, trust that cross-platform issues (path handling, signal semantics, process groups) will be caught on the other.
 
 ## Versioning & Evolution
 

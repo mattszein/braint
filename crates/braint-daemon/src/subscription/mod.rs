@@ -59,7 +59,12 @@ impl SubscriptionManager {
         let (tx, rx) = mpsc::channel(1024);
         self.subs.write().await.insert(
             id,
-            SubscriptionEntry { topic, filter, sender: tx, connection_id },
+            SubscriptionEntry {
+                topic,
+                filter,
+                sender: tx,
+                connection_id,
+            },
         );
         (id, rx)
     }
@@ -100,10 +105,7 @@ impl SubscriptionManager {
     }
 
     /// Push an `ActivityNotification` to all `RecentActivity` subscribers.
-    pub async fn publish_activity(
-        &self,
-        notif_data: ActivityNotification,
-    ) {
+    pub async fn publish_activity(&self, notif_data: ActivityNotification) {
         let subs = self.subs.read().await;
         for (sub_id, sub) in subs.iter() {
             if sub.topic != SubscriptionTopic::RecentActivity {

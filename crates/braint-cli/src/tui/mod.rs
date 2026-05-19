@@ -1,8 +1,8 @@
 //! TUI entry point — terminal lifecycle, panic hook, event loop.
 
 mod app;
-mod event_loop;
 pub mod effects;
+mod event_loop;
 pub mod panels;
 pub mod theme;
 

@@ -12,7 +12,10 @@ pub async fn handle_subscribe(
     connection_id: ConnectionId,
     notify_tx: &mpsc::Sender<Vec<u8>>,
 ) -> Result<SubscribeResponse, JsonRpcError> {
-    let (sub_id, mut rx) = state.subs.subscribe(req.topic, req.filter, connection_id).await;
+    let (sub_id, mut rx) = state
+        .subs
+        .subscribe(req.topic, req.filter, connection_id)
+        .await;
 
     let tx = notify_tx.clone();
     tokio::spawn(async move {

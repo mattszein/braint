@@ -105,7 +105,11 @@ impl Storage {
     }
 
     /// Record a change event in the append-only activity log.
-    pub fn record_activity(&mut self, change: EntryChange, entry: &Entry) -> crate::error::Result<()> {
+    pub fn record_activity(
+        &mut self,
+        change: EntryChange,
+        entry: &Entry,
+    ) -> crate::error::Result<()> {
         let ts_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -135,7 +139,11 @@ impl Storage {
     /// Return the `seq` of the last inserted activity row, or `None`.
     pub fn last_activity_seq(&self) -> Option<i64> {
         self.conn
-            .query_row("SELECT seq FROM activity ORDER BY seq DESC LIMIT 1", [], |row| row.get(0))
+            .query_row(
+                "SELECT seq FROM activity ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
             .ok()
     }
 
@@ -160,17 +168,24 @@ impl Storage {
                 "updated" => EntryChange::Updated,
                 _ => EntryChange::Deleted,
             };
-            let entry_id = braint_proto::EntryId(
-                Uuid::from_slice(&entry_id_bytes).map_err(|e| {
+            let entry_id =
+                braint_proto::EntryId(Uuid::from_slice(&entry_id_bytes).map_err(|e| {
                     rusqlite::Error::FromSqlConversionFailure(
                         3,
                         rusqlite::types::Type::Blob,
                         Box::new(e),
                     )
-                })?,
-            );
+                })?);
             let kind = entry::decode_kind(&kind_str).unwrap_or(EntryKind::Idea);
-            Ok(ActivityRow { seq, ts_ms, change, entry_id, kind, body_preview, project })
+            Ok(ActivityRow {
+                seq,
+                ts_ms,
+                change,
+                entry_id,
+                kind,
+                body_preview,
+                project,
+            })
         })?;
         let mut result = Vec::new();
         for row in rows {
@@ -319,11 +334,17 @@ mod tests {
         let entry = test_entry();
 
         storage.save(&entry).unwrap();
-        storage.record_activity(EntryChange::Created, &entry).unwrap();
-        storage.record_activity(EntryChange::Updated, &entry).unwrap();
+        storage
+            .record_activity(EntryChange::Created, &entry)
+            .unwrap();
+        storage
+            .record_activity(EntryChange::Updated, &entry)
+            .unwrap();
 
         // Simulate delete: record then remove from entries table.
-        storage.record_activity(EntryChange::Deleted, &entry).unwrap();
+        storage
+            .record_activity(EntryChange::Deleted, &entry)
+            .unwrap();
         storage.delete(entry.id).unwrap();
 
         let rows = storage.list_activity(10).unwrap();
@@ -348,7 +369,9 @@ mod tests {
         storage.save(&entry).unwrap();
 
         for _ in 0..5 {
-            storage.record_activity(EntryChange::Updated, &entry).unwrap();
+            storage
+                .record_activity(EntryChange::Updated, &entry)
+                .unwrap();
         }
 
         let rows = storage.list_activity(3).unwrap();
@@ -360,7 +383,11 @@ mod tests {
         let tempdir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
         let device = DeviceId::generate();
-        let hlc = HybridLogicalClock { physical_ms: 1, logical: 0, device_id: device };
+        let hlc = HybridLogicalClock {
+            physical_ms: 1,
+            logical: 0,
+            device_id: device,
+        };
         let long_body = "a".repeat(200);
         let entry = Entry {
             id: EntryId::generate(),
@@ -374,7 +401,9 @@ mod tests {
             tags: Default::default(),
         };
         storage.save(&entry).unwrap();
-        storage.record_activity(EntryChange::Created, &entry).unwrap();
+        storage
+            .record_activity(EntryChange::Created, &entry)
+            .unwrap();
 
         let rows = storage.list_activity(1).unwrap();
         assert_eq!(rows[0].body_preview.len(), 80);
@@ -384,13 +413,20 @@ mod tests {
     fn last_activity_seq_returns_latest() {
         let tempdir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
-        assert!(storage.last_activity_seq().is_none(), "empty db returns None");
+        assert!(
+            storage.last_activity_seq().is_none(),
+            "empty db returns None"
+        );
 
         let entry = test_entry();
         storage.save(&entry).unwrap();
-        storage.record_activity(EntryChange::Created, &entry).unwrap();
+        storage
+            .record_activity(EntryChange::Created, &entry)
+            .unwrap();
         let seq1 = storage.last_activity_seq().unwrap();
-        storage.record_activity(EntryChange::Updated, &entry).unwrap();
+        storage
+            .record_activity(EntryChange::Updated, &entry)
+            .unwrap();
         let seq2 = storage.last_activity_seq().unwrap();
         assert!(seq2 > seq1, "seq increases monotonically");
     }

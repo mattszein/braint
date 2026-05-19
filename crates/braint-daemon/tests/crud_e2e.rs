@@ -347,7 +347,11 @@ async fn tag_with_project_sets_project_field() {
         .await
         .expect("list");
 
-    let entry = list_resp.entries.iter().find(|e| e.id == id).expect("entry not found");
+    let entry = list_resp
+        .entries
+        .iter()
+        .find(|e| e.id == id)
+        .expect("entry not found");
     assert_eq!(
         entry.project.as_ref().map(|p| p.0.as_str()),
         Some("braint"),

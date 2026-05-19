@@ -214,8 +214,7 @@ async fn recent_activity_subscription_receives_activity_notification() {
         .await
         .expect("timed out waiting for activity notification");
 
-    let notif: JsonRpcNotification<ActivityNotification> =
-        serde_json::from_slice(&bytes).unwrap();
+    let notif: JsonRpcNotification<ActivityNotification> = serde_json::from_slice(&bytes).unwrap();
 
     assert_eq!(notif.method, METHOD_NOTIFY_ACTIVITY);
     assert_eq!(notif.params.entry_id, entry_id);
@@ -265,25 +264,36 @@ async fn activity_delete_persists_in_list_activity() {
     let id = ingest_cli(&handle.client, "idea activity persist delete test").await;
 
     // Delete the entry.
-    handle.client.send::<IngestRequest, IngestResponse>(
-        METHOD_INGEST,
-        &IngestRequest {
-            text: format!("delete {id}"),
-            source: Source::Cli,
-        },
-    ).await.unwrap();
+    handle
+        .client
+        .send::<IngestRequest, IngestResponse>(
+            METHOD_INGEST,
+            &IngestRequest {
+                text: format!("delete {id}"),
+                source: Source::Cli,
+            },
+        )
+        .await
+        .unwrap();
 
     // Small pause so the daemon finishes writing activity rows.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let resp: ListActivityResponse = handle
         .client
-        .send(METHOD_LIST_ACTIVITY, &ListActivityRequest { limit: Some(50) })
+        .send(
+            METHOD_LIST_ACTIVITY,
+            &ListActivityRequest { limit: Some(50) },
+        )
         .await
         .unwrap();
 
-    let delete_row = resp.rows.iter().find(|r| {
-        r.entry_id == id && matches!(r.change, EntryChange::Deleted)
-    });
-    assert!(delete_row.is_some(), "delete activity row must survive entry deletion");
+    let delete_row = resp
+        .rows
+        .iter()
+        .find(|r| r.entry_id == id && matches!(r.change, EntryChange::Deleted));
+    assert!(
+        delete_row.is_some(),
+        "delete activity row must survive entry deletion"
+    );
 }

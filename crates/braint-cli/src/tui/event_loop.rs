@@ -16,7 +16,6 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
 use futures::StreamExt;
 use ratatui::{Terminal, backend::Backend};
 
-
 pub async fn run<B: Backend>(
     terminal: &mut Terminal<B>,
     mut client: Client,
@@ -284,97 +283,91 @@ async fn handle_normal(
 
     // Inspector view — per-panel dispatch.
     match app.panel_focus {
-        PanelFocus::Left => {
-            match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    let count = app.left_panel_visible_count();
-                    app.scratch.next_filtered(count);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    let count = app.left_panel_visible_count();
-                    app.scratch.prev_filtered(count);
-                }
-                KeyCode::Char(']') | KeyCode::Tab => {
-                    app.next_inspector_tab();
-                }
-                KeyCode::Char('[') | KeyCode::BackTab => {
-                    app.prev_inspector_tab();
-                }
-                KeyCode::Char('d') if left_cursor_is_todo(app) => {
-                    run_lifecycle_left(app, client, "done").await;
-                }
-                KeyCode::Char('c') if left_cursor_is_todo(app) => {
-                    run_lifecycle_left(app, client, "cancel").await;
-                }
-                KeyCode::Char('b') if left_cursor_is_todo(app) => {
-                    run_lifecycle_left(app, client, "block").await;
-                }
-                KeyCode::Enter => {
-                    let entry = {
-                        let visible = app.left_panel_entries();
-                        app.scratch
-                            .list_state
-                            .selected()
-                            .and_then(|i| visible.get(i).copied())
-                            .cloned()
-                    };
-                    if let Some(e) = entry {
-                        app.detail_entry = Some(e);
-                        app.delete_confirm = false;
-                        app.edit_buffer = None;
-                        app.pending_effects.push(EffectId::OverlayOpen);
-                    }
-                }
-                KeyCode::Esc => {
-                    app.search_query.clear();
-                    app.tag_filter.clear();
-                }
-                _ => {}
+        PanelFocus::Left => match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                let count = app.left_panel_visible_count();
+                app.scratch.next_filtered(count);
             }
-        }
-        PanelFocus::Today => {
-            match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    app.tasks.nav_next_panel();
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    app.tasks.nav_prev_panel();
-                }
-                KeyCode::Char('s') => {
-                    app.tasks.status_filter = app.tasks.status_filter.next();
-                }
-                KeyCode::Char('w') => {
-                    app.tasks.date_filter = app.tasks.date_filter.next();
-                }
-                KeyCode::Char('d') => run_lifecycle_today(app, client, "done").await,
-                KeyCode::Char('c') => run_lifecycle_today(app, client, "cancel").await,
-                KeyCode::Char('b') => run_lifecycle_today(app, client, "block").await,
-                KeyCode::Enter => {
-                    if let Some(entry) = app.tasks.panel_selected_entry() {
-                        app.detail_entry = Some(entry.clone());
-                        app.delete_confirm = false;
-                        app.edit_buffer = None;
-                        app.pending_effects.push(EffectId::OverlayOpen);
-                    }
-                }
-                KeyCode::Esc => {
-                    app.panel_focus = PanelFocus::Left;
-                    trigger_focus_change(app);
-                }
-                _ => {}
+            KeyCode::Char('k') | KeyCode::Up => {
+                let count = app.left_panel_visible_count();
+                app.scratch.prev_filtered(count);
             }
-        }
-        PanelFocus::Activity => {
-            match key.code {
-                KeyCode::Char('j') | KeyCode::Down => app.activity.scroll_down(),
-                KeyCode::Char('k') | KeyCode::Up => app.activity.scroll_up(),
-                KeyCode::Esc => {
-                    app.panel_focus = PanelFocus::Left;
-                    trigger_focus_change(app);
-                }
-                _ => {}
+            KeyCode::Char(']') | KeyCode::Tab => {
+                app.next_inspector_tab();
             }
-        }
+            KeyCode::Char('[') | KeyCode::BackTab => {
+                app.prev_inspector_tab();
+            }
+            KeyCode::Char('d') if left_cursor_is_todo(app) => {
+                run_lifecycle_left(app, client, "done").await;
+            }
+            KeyCode::Char('c') if left_cursor_is_todo(app) => {
+                run_lifecycle_left(app, client, "cancel").await;
+            }
+            KeyCode::Char('b') if left_cursor_is_todo(app) => {
+                run_lifecycle_left(app, client, "block").await;
+            }
+            KeyCode::Enter => {
+                let entry = {
+                    let visible = app.left_panel_entries();
+                    app.scratch
+                        .list_state
+                        .selected()
+                        .and_then(|i| visible.get(i).copied())
+                        .cloned()
+                };
+                if let Some(e) = entry {
+                    app.detail_entry = Some(e);
+                    app.delete_confirm = false;
+                    app.edit_buffer = None;
+                    app.pending_effects.push(EffectId::OverlayOpen);
+                }
+            }
+            KeyCode::Esc => {
+                app.search_query.clear();
+                app.tag_filter.clear();
+            }
+            _ => {}
+        },
+        PanelFocus::Today => match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                app.tasks.nav_next_panel();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.tasks.nav_prev_panel();
+            }
+            KeyCode::Char('s') => {
+                app.tasks.status_filter = app.tasks.status_filter.next();
+            }
+            KeyCode::Char('w') => {
+                app.tasks.date_filter = app.tasks.date_filter.next();
+            }
+            KeyCode::Char('d') => run_lifecycle_today(app, client, "done").await,
+            KeyCode::Char('c') => run_lifecycle_today(app, client, "cancel").await,
+            KeyCode::Char('b') => run_lifecycle_today(app, client, "block").await,
+            KeyCode::Enter => {
+                if let Some(entry) = app.tasks.panel_selected_entry() {
+                    app.detail_entry = Some(entry.clone());
+                    app.delete_confirm = false;
+                    app.edit_buffer = None;
+                    app.pending_effects.push(EffectId::OverlayOpen);
+                }
+            }
+            KeyCode::Esc => {
+                app.panel_focus = PanelFocus::Left;
+                trigger_focus_change(app);
+            }
+            _ => {}
+        },
+        PanelFocus::Activity => match key.code {
+            KeyCode::Char('j') | KeyCode::Down => app.activity.scroll_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.activity.scroll_up(),
+            KeyCode::Esc => {
+                app.panel_focus = PanelFocus::Left;
+                trigger_focus_change(app);
+            }
+            _ => {}
+        },
     }
 
     Ok(false)
@@ -546,7 +539,15 @@ async fn handle_edit_buffer(app: &mut App, key: crossterm::event::KeyEvent, clie
 
 fn normalize_tag_input(raw: &str) -> String {
     const KNOWN_TAG_PREFIXES: &[&str] = &[
-        "status:", "priority:", "when:", "due:", "scope:", "repeat:", "type:", "kind:", "project:",
+        "status:",
+        "priority:",
+        "when:",
+        "due:",
+        "scope:",
+        "repeat:",
+        "type:",
+        "kind:",
+        "project:",
     ];
     raw.split_whitespace()
         .map(|tok| {
@@ -659,7 +660,10 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                 if let Some(entry) = &app.detail_entry {
                     let tags_str = toggled_tags.join(" ");
                     let text = format!("untag {} {}", entry.id, tags_str);
-                    let req = IngestRequest { text, source: Source::Cli };
+                    let req = IngestRequest {
+                        text,
+                        source: Source::Cli,
+                    };
                     match client
                         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
                         .await
@@ -669,13 +673,17 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                             if let Some(e) = &mut app.detail_entry {
                                 let toggled_set: std::collections::HashSet<String> =
                                     toggled_tags.iter().cloned().collect();
-                                if e.project.as_ref().is_some_and(|p| toggled_set.contains(&format!("project:{}", p.0))) {
+                                if e.project.as_ref().is_some_and(|p| {
+                                    toggled_set.contains(&format!("project:{}", p.0))
+                                }) {
                                     e.project = None;
                                 }
                                 e.tags.principal.retain(|t| {
                                     !toggled_set.contains(&format!("{}:{}", t.prefix(), t.value()))
                                 });
-                                e.tags.free.retain(|f| !toggled_set.contains(&format!("#{f}")));
+                                e.tags
+                                    .free
+                                    .retain(|f| !toggled_set.contains(&format!("#{f}")));
                                 app.tag_remove_items = App::build_tag_remove_items(e);
                             }
                         }
@@ -713,7 +721,10 @@ fn handle_tag_filter(app: &mut App, key: crossterm::event::KeyEvent) -> crate::e
     Ok(false)
 }
 
-fn handle_global_filter(app: &mut App, key: crossterm::event::KeyEvent) -> crate::error::Result<bool> {
+fn handle_global_filter(
+    app: &mut App,
+    key: crossterm::event::KeyEvent,
+) -> crate::error::Result<bool> {
     match key.code {
         KeyCode::Esc => {
             app.global_filter.clear();
@@ -756,7 +767,10 @@ async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
     };
     let new_kind = next_kind(current_kind);
     let text = format!("retype {} {}", id, kind_str(new_kind));
-    let req = IngestRequest { text, source: Source::Cli };
+    let req = IngestRequest {
+        text,
+        source: Source::Cli,
+    };
     match client
         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
         .await
@@ -849,14 +863,12 @@ async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str)
     send_lifecycle(app, client, verb, id).await;
 }
 
-async fn send_lifecycle(
-    app: &mut App,
-    client: &mut Client,
-    verb: &str,
-    id: braint_proto::EntryId,
-) {
+async fn send_lifecycle(app: &mut App, client: &mut Client, verb: &str, id: braint_proto::EntryId) {
     let text = format!("{verb} {id}");
-    let req = IngestRequest { text, source: Source::Cli };
+    let req = IngestRequest {
+        text,
+        source: Source::Cli,
+    };
     match client
         .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
         .await
