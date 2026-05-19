@@ -29,3 +29,4 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 is-terminal = { workspace = true }
 libc = { workspace = true }
+tachyonfx = { workspace = true }

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Instant;
 
 use braint_proto::{Entry, EntryChange, EntryKind, PrincipalTag};
 use ratatui::{
@@ -10,6 +11,11 @@ use ratatui::{
 };
 use throbber_widgets_tui::{Throbber, ThrobberState};
 
+use tachyonfx::EffectManager;
+use super::effects::{
+    EffectId, border_glow_effect, overlay_open_effect,
+    tab_change_effect, title_pulse_effect,
+};
 use super::theme::{self, Theme, VIOLET};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +340,10 @@ pub struct App {
     pub theme: Theme,
     pub throbber_state: ThrobberState,
     pub daemon_ok: bool,
+    // Animation
+    pub effects: EffectManager<EffectId>,
+    pub pending_effects: Vec<EffectId>,
+    pub last_frame: Instant,
 }
 
 impl Default for App {
@@ -367,6 +377,9 @@ impl App {
             theme: VIOLET,
             throbber_state: ThrobberState::default(),
             daemon_ok: true,
+            effects: EffectManager::default(),
+            pending_effects: Vec::new(),
+            last_frame: Instant::now(),
         }
     }
 
@@ -480,12 +493,13 @@ impl App {
     }
 
     pub fn build_tag_remove_items(entry: &Entry) -> Vec<String> {
-        let mut items: Vec<String> = entry
-            .tags
-            .principal
-            .iter()
-            .map(|t| format!("{}:{}", t.prefix(), t.value()))
-            .collect();
+        let mut items: Vec<String> = Vec::new();
+        if let Some(p) = &entry.project {
+            items.push(format!("project:{}", p.0));
+        }
+        for t in &entry.tags.principal {
+            items.push(format!("{}:{}", t.prefix(), t.value()));
+        }
         for f in &entry.tags.free {
             items.push(format!("#{f}"));
         }
@@ -493,6 +507,10 @@ impl App {
     }
 
     pub fn render(&mut self, f: &mut Frame) {
+        // Compute elapsed since last frame for effect timing.
+        let elapsed = self.last_frame.elapsed();
+        self.last_frame = Instant::now();
+
         let size = f.area();
 
         let outer = Layout::default()
@@ -521,6 +539,10 @@ impl App {
         if self.detail_entry.is_some() {
             self.render_detail_overlay(f, size);
         }
+
+        // Process all active effects on the final buffer.
+        let fx_elapsed = tachyonfx::Duration::from_millis(elapsed.as_millis() as u32);
+        self.effects.process_effects(fx_elapsed, f.buffer_mut(), size);
     }
 
     fn render_topbar(&mut self, f: &mut Frame, area: Rect) {
@@ -594,6 +616,40 @@ impl App {
         self.render_activity_panel(f, right[1]);
     }
 
+        /// Materialize pending pane effects (BorderGlow, TitlePulse, TabChange) for `area`.
+    /// Only applies to focused pane where the Rect is now known.
+    fn materialize_pane_effects(&mut self, area: Rect, focused: bool) {
+        let accent = self.theme.accent;
+        let mut to_materialize: Vec<EffectId> = Vec::new();
+
+        for id in &self.pending_effects {
+            match id {
+                EffectId::BorderGlow if focused => to_materialize.push(EffectId::BorderGlow),
+                EffectId::TitlePulse if focused => to_materialize.push(EffectId::TitlePulse),
+                EffectId::TabChange  if focused => to_materialize.push(EffectId::TabChange),
+                _ => {}
+            }
+        }
+
+        for id in to_materialize {
+            self.pending_effects.retain(|k| *k != id);
+            match id {
+                EffectId::BorderGlow => {
+                    self.effects.add_unique_effect(EffectId::BorderGlow, border_glow_effect(accent, area));
+                }
+                EffectId::TitlePulse => {
+                    let title_area = Rect { x: area.x, y: area.y, width: area.width.min(24), height: 1 };
+                    self.effects.add_unique_effect(EffectId::TitlePulse, title_pulse_effect(accent).with_area(title_area));
+                }
+                EffectId::TabChange => {
+                    let tab_area = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: 1 };
+                    self.effects.add_unique_effect(EffectId::TabChange, tab_change_effect().with_area(tab_area));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn render_left_panel(&mut self, f: &mut Frame, area: Rect) {
         let focused = self.panel_focus == PanelFocus::Left;
         let border_color = if focused {
@@ -604,10 +660,14 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color));
+            .border_style(Style::default().fg(border_color))
+            .title(" Entry ");
 
         let inner = block.inner(area);
         f.render_widget(block, area);
+
+        // Materialize pending effects for this pane.
+        self.materialize_pane_effects(area, focused);
 
         let inner_chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -709,8 +769,8 @@ impl App {
             self.theme.border_dim
         };
 
-        let today = self.tasks.today_entries();
-        let title = format!(" Today ({}) ", today.len());
+        let today_len = self.tasks.today_entries().len();
+        let title = format!(" Today ({today_len}) ");
 
         let block = Block::default()
             .borders(Borders::ALL)
@@ -720,7 +780,10 @@ impl App {
         let inner = block.inner(area);
         f.render_widget(block, area);
 
-        if today.is_empty() {
+        // Materialize pending effects for this pane.
+        self.materialize_pane_effects(area, focused);
+
+        if today_len == 0 {
             f.render_widget(
                 Paragraph::new("  Nothing for today.")
                     .style(Style::default().fg(Color::DarkGray)),
@@ -735,6 +798,7 @@ impl App {
         let theme_status_blocked = self.theme.status_blocked;
         let theme_status_cancelled = self.theme.status_cancelled;
 
+        let today = self.tasks.today_entries();
         let items: Vec<ListItem> = today
             .iter()
             .map(|e| {
@@ -802,6 +866,9 @@ impl App {
 
         let inner = block.inner(area);
         f.render_widget(block, area);
+
+        // Materialize pending effects for this pane.
+        self.materialize_pane_effects(area, focused);
 
         let scroll = self.activity.scroll;
         let visible_h = inner.height as usize;
@@ -1100,9 +1167,15 @@ impl App {
         );
     }
 
-    fn render_help(&self, f: &mut Frame, area: Rect) {
+    fn render_help(&mut self, f: &mut Frame, area: Rect) {
         let popup = centered_rect(64, 26, area);
         f.render_widget(Clear, popup);
+
+        // Materialize help-open effect.
+        if self.pending_effects.contains(&EffectId::HelpOpen) {
+            self.pending_effects.retain(|k| *k != EffectId::HelpOpen);
+            self.effects.add_unique_effect(EffectId::HelpOpen, overlay_open_effect().with_area(popup));
+        }
         let help_text = vec![
             Line::from(vec![Span::styled(
                 " Keybindings",
@@ -1140,14 +1213,23 @@ impl App {
         f.render_widget(help, popup);
     }
 
-    fn render_detail_overlay(&self, f: &mut Frame, area: Rect) {
+    fn render_detail_overlay(&mut self, f: &mut Frame, area: Rect) {
         let entry = match &self.detail_entry {
             Some(e) => e,
             None => return,
         };
+        // Clone what we need before the mutable borrow.
+        let entry = entry.clone();
+        let entry = &entry;
 
         let popup = centered_rect(70, 22, area);
         f.render_widget(Clear, popup);
+
+        // Materialize overlay-open effect.
+        if self.pending_effects.contains(&EffectId::OverlayOpen) {
+            self.pending_effects.retain(|k| *k != EffectId::OverlayOpen);
+            self.effects.add_unique_effect(EffectId::OverlayOpen, overlay_open_effect().with_area(popup));
+        }
 
         let status_str = entry_status(entry);
         let kind_str = match entry.kind {
@@ -1159,12 +1241,13 @@ impl App {
         let proj_str = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
 
         let tags_str = {
-            let mut parts: Vec<String> = entry
-                .tags
-                .principal
-                .iter()
-                .map(|t| format!("{}:{}", t.prefix(), t.value()))
-                .collect();
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(p) = &entry.project {
+                parts.push(format!("project:{}", p.0));
+            }
+            for t in &entry.tags.principal {
+                parts.push(format!("{}:{}", t.prefix(), t.value()));
+            }
             for ft in &entry.tags.free {
                 parts.push(format!("#{ft}"));
             }

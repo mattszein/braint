@@ -292,6 +292,10 @@ async fn handle_untag(
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?
         .ok_or_else(|| JsonRpcError::new(ERR_NOT_FOUND, format!("entry not found: {id}")))?;
 
+    // Clear project if requested.
+    if invocation.project.is_some() {
+        entry.project = None;
+    }
     // Remove principal tags matching invocation.tags.principal (exact prefix:value match).
     for remove_tag in &invocation.tags.principal {
         entry

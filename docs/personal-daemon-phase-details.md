@@ -691,6 +691,51 @@ Register in `storage/migrations/mod.rs` — the migration runner is table-driven
 
 ---
 
+## Phase 4g — TUI animations & effects
+
+**Pre-flight check**
+- Phase 4e (TUI redesign) complete.
+- `tachyonfx = "0.25"` in workspace `Cargo.toml` and `crates/braint-cli/Cargo.toml`.
+
+**Goal**
+
+Add `tachyonfx` shader-like visual effects to the ratatui TUI for polish and feedback.
+
+**Effects catalogue**
+
+| Effect | Trigger | Duration | Rate |
+|--------|---------|----------|------|
+| Border glow (hsl ping-pong) | On focus enter | Continuous | 10 fps |
+| Title pulse (fade-to accent) | On focus enter | ~300 ms | 30 fps |
+| Overlay reveal (evolve-into Shaded) | On detail/help open | 350 ms | 30 fps |
+| Tab change (dissolve + coalesce) | On tab cycle | 200 ms | 30 fps |
+| List select (dissolve + coalesce) | On j/k nav, 60 ms debounce | 130 ms | 30 fps |
+
+**Architecture**
+
+- `crates/braint-cli/src/tui/effects.rs`: `EffectKind` enum, `ActiveEffect`, `EffectManager` (push, push_list_select with debounce, process_all), effect constructor functions (`border_glow_effect`, `overlay_open_effect`, `title_pulse_effect`, `tab_change_effect`, `list_select_effect`).
+- `app.rs`: `App` gains `effects: EffectManager`, `pending_effects: Vec<EffectKind>`, `last_frame: Instant`. `render()` computes elapsed and calls `process_all` on the final buffer. Each render sub-function calls `materialize_pane_effects()` after rendering the block.
+- `event_loop.rs`: Single 33 ms interval. Adaptive redraw: short effects → every tick (30 fps), border glow → every 3rd tick (10 fps), daemon down → every 5th tick (6 fps), idle → skip. Effect triggers inserted at key events (focus change, overlay open, tab cycle, list nav).
+- `theme.rs`: `Theme` gains `glow_hi` and `glow_lo` fields for future per-theme glow colors.
+
+**Pending-effects materialization flow**
+
+1. Key event fires → push to `app.pending_effects`.
+2. Next `render()` call → each panel sub-fn calls `materialize_pane_effects(area, focused)`.
+3. Helper checks `pending_effects` for matching kinds, builds concrete `Effect` with known `Rect`, pushes to `EffectManager`, removes from pending list.
+4. `process_all` called once per frame at end of `render()`.
+
+**Verification steps**
+
+- `cargo build -p braint-cli` — zero errors, zero warnings.
+- `cargo test -p braint-cli` — all tests pass.
+- Run TUI: press `Ctrl+l` → border glow visible on Today panel.
+- Press `?` → help overlay fades in via evolve-into.
+- Press `Tab` in left panel → tab row briefly dissolves/coalesces.
+- Press `j`/`k` → subtle dissolve on selected row.
+
+---
+
 ## Phase 5 — Markdown files + notes plugin
 
 **Pre-flight check**

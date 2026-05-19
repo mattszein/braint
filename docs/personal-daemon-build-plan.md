@@ -254,6 +254,23 @@ Vim-style keybindings by default (`hjkl`, `:` for command mode, `/` for search),
 
 ---
 
+## Phase 4g — TUI animations & effects
+
+**Goal**: Polish the TUI with `tachyonfx` shader-like effects.
+
+**Key additions**:
+- Border glow sweep on focused pane (continuous, 10 fps, ~1–3% CPU)
+- Evolve-into reveal for overlays (detail, help)
+- Title pulse on focus enter
+- Tab change fade
+- List selection dissolve (debounced)
+- `EffectManager` in `braint-cli/src/tui/effects.rs`
+- Adaptive tick: 30 fps (short effects) / 10 fps (border glow) / event-driven (idle)
+
+**Preconditions**: Phase 4e (TUI redesign) complete.
+
+---
+
 ## Phase 5 — Markdown files + notes plugin
 
 **Goal:** Long-form entries live as markdown files on disk. The notes plugin uses them. External edits are picked up.

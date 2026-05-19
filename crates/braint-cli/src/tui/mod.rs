@@ -2,6 +2,7 @@
 
 mod app;
 mod event_loop;
+pub mod effects;
 pub mod panels;
 pub mod theme;
 

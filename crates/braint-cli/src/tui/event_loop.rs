@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::app::{App, AppView, Mode, PanelFocus};
+use super::effects::EffectId;
 use braint_client::Client;
 use braint_core::parse_verb;
 use braint_proto::{
@@ -109,7 +110,7 @@ pub async fn run<B: Backend>(
         .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
     let mut event_stream = EventStream::new();
-    let mut tick = tokio::time::interval(Duration::from_millis(150));
+    let mut tick = tokio::time::interval(Duration::from_millis(33));
 
     loop {
         tokio::select! {
@@ -149,8 +150,8 @@ pub async fn run<B: Backend>(
             _ = tick.tick() => {
                 if !app.daemon_ok {
                     app.throbber_state.calc_next();
-                    terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
                 }
+                terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
         }
     }
@@ -219,6 +220,7 @@ async fn handle_normal(
         }
         KeyCode::Char('?') => {
             app.mode = Mode::Help;
+            app.pending_effects.push(EffectId::HelpOpen);
             return Ok(false);
         }
         KeyCode::Char(':') => {
@@ -249,8 +251,12 @@ async fn handle_normal(
     // Tasks full-screen view.
     if app.view == AppView::Tasks {
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down => app.tasks.nav_next_all(),
-            KeyCode::Char('k') | KeyCode::Up => app.tasks.nav_prev_all(),
+            KeyCode::Char('j') | KeyCode::Down => {
+                app.tasks.nav_next_all();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.tasks.nav_prev_all();
+            }
             KeyCode::Char('s') => {
                 app.tasks.status_filter = app.tasks.status_filter.next();
             }
@@ -262,6 +268,7 @@ async fn handle_normal(
                     app.detail_entry = Some(entry.clone());
                     app.delete_confirm = false;
                     app.edit_buffer = None;
+                    app.pending_effects.push(EffectId::OverlayOpen);
                 }
             }
             _ => {}
@@ -274,11 +281,13 @@ async fn handle_normal(
         KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.panel_focus = PanelFocus::Left;
             app.ensure_selection();
+            trigger_focus_change(app);
             return Ok(false);
         }
         KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.panel_focus = PanelFocus::Today;
             app.ensure_selection();
+            trigger_focus_change(app);
             return Ok(false);
         }
         KeyCode::Char('j')
@@ -286,6 +295,7 @@ async fn handle_normal(
                 && app.panel_focus == PanelFocus::Today =>
         {
             app.panel_focus = PanelFocus::Activity;
+            trigger_focus_change(app);
             return Ok(false);
         }
         KeyCode::Char('k')
@@ -294,6 +304,7 @@ async fn handle_normal(
         {
             app.panel_focus = PanelFocus::Today;
             app.ensure_selection();
+            trigger_focus_change(app);
             return Ok(false);
         }
         _ => {}
@@ -311,8 +322,12 @@ async fn handle_normal(
                     let count = app.left_panel_visible_count();
                     app.scratch.prev_filtered(count);
                 }
-                KeyCode::Char(']') | KeyCode::Tab => app.next_inspector_tab(),
-                KeyCode::Char('[') | KeyCode::BackTab => app.prev_inspector_tab(),
+                KeyCode::Char(']') | KeyCode::Tab => {
+                    app.next_inspector_tab();
+                }
+                KeyCode::Char('[') | KeyCode::BackTab => {
+                    app.prev_inspector_tab();
+                }
                 KeyCode::Char('d') => {
                     if left_cursor_is_todo(app) {
                         run_lifecycle_left(app, client, "done").await;
@@ -341,6 +356,7 @@ async fn handle_normal(
                         app.detail_entry = Some(e);
                         app.delete_confirm = false;
                         app.edit_buffer = None;
+                        app.pending_effects.push(EffectId::OverlayOpen);
                     }
                 }
                 KeyCode::Esc => {
@@ -352,8 +368,12 @@ async fn handle_normal(
         }
         PanelFocus::Today => {
             match key.code {
-                KeyCode::Char('j') | KeyCode::Down => app.tasks.nav_next_today(),
-                KeyCode::Char('k') | KeyCode::Up => app.tasks.nav_prev_today(),
+                KeyCode::Char('j') | KeyCode::Down => {
+                    app.tasks.nav_next_today();
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    app.tasks.nav_prev_today();
+                }
                 KeyCode::Char('d') => run_lifecycle_today(app, client, "done").await,
                 KeyCode::Char('c') => run_lifecycle_today(app, client, "cancel").await,
                 KeyCode::Char('b') => run_lifecycle_today(app, client, "block").await,
@@ -362,9 +382,13 @@ async fn handle_normal(
                         app.detail_entry = Some(entry.clone());
                         app.delete_confirm = false;
                         app.edit_buffer = None;
+                        app.pending_effects.push(EffectId::OverlayOpen);
                     }
                 }
-                KeyCode::Esc => app.panel_focus = PanelFocus::Left,
+                KeyCode::Esc => {
+                    app.panel_focus = PanelFocus::Left;
+                    trigger_focus_change(app);
+                }
                 _ => {}
             }
         }
@@ -372,13 +396,23 @@ async fn handle_normal(
             match key.code {
                 KeyCode::Char('j') | KeyCode::Down => app.activity.scroll_down(),
                 KeyCode::Char('k') | KeyCode::Up => app.activity.scroll_up(),
-                KeyCode::Esc => app.panel_focus = PanelFocus::Left,
+                KeyCode::Esc => {
+                    app.panel_focus = PanelFocus::Left;
+                    trigger_focus_change(app);
+                }
                 _ => {}
             }
         }
     }
 
     Ok(false)
+}
+
+/// Trigger border-glow and title-pulse pending effects on panel focus change.
+fn trigger_focus_change(app: &mut App) {
+    app.effects.cancel_unique_effect(EffectId::BorderGlow);
+    app.pending_effects.push(EffectId::BorderGlow);
+    app.pending_effects.push(EffectId::TitlePulse);
 }
 
 fn left_cursor_is_todo(app: &App) -> bool {
@@ -663,6 +697,11 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                             if let Some(e) = &mut app.detail_entry {
                                 let toggled_set: std::collections::HashSet<String> =
                                     toggled_tags.iter().cloned().collect();
+                                if let Some(p) = &e.project {
+                                    if toggled_set.contains(&format!("project:{}", p.0)) {
+                                        e.project = None;
+                                    }
+                                }
                                 e.tags.principal.retain(|t| {
                                     !toggled_set.contains(&format!("{}:{}", t.prefix(), t.value()))
                                 });

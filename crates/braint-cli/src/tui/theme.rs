@@ -9,6 +9,10 @@ pub struct Theme {
     pub status_done: Color,
     pub status_blocked: Color,
     pub status_cancelled: Color,
+    /// Bright accent for border-glow high point.
+    pub glow_hi: Color,
+    /// Dim accent for border-glow low point.
+    pub glow_lo: Color,
 }
 
 impl Theme {
@@ -47,6 +51,8 @@ pub const VIOLET: Theme = Theme {
     status_done: Color::DarkGray,
     status_blocked: Color::Yellow,
     status_cancelled: Color::DarkGray,
+    glow_hi: Color::LightMagenta,
+    glow_lo: Color::Magenta,
 };
 
 pub const GRUVBOX: Theme = Theme {
@@ -57,6 +63,8 @@ pub const GRUVBOX: Theme = Theme {
     status_done: Color::DarkGray,
     status_blocked: Color::Magenta,
     status_cancelled: Color::DarkGray,
+    glow_hi: Color::LightYellow,
+    glow_lo: Color::Yellow,
 };
 
 pub const NORD: Theme = Theme {
@@ -67,6 +75,8 @@ pub const NORD: Theme = Theme {
     status_done: Color::DarkGray,
     status_blocked: Color::Yellow,
     status_cancelled: Color::DarkGray,
+    glow_hi: Color::LightCyan,
+    glow_lo: Color::Cyan,
 };
 
 pub fn status_glyph(status: &str) -> &'static str {
