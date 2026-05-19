@@ -465,11 +465,9 @@ impl App {
     }
 
     pub fn tick_status(&mut self) {
-        if let Some(exp) = self.status_expires {
-            if std::time::Instant::now() >= exp {
-                self.status.clear();
-                self.status_expires = None;
-            }
+        if self.status_expires.is_some_and(|exp| std::time::Instant::now() >= exp) {
+            self.status.clear();
+            self.status_expires = None;
         }
     }
 

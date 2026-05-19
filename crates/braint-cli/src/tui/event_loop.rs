@@ -140,10 +140,10 @@ pub async fn run<B: Backend>(
                 terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
             Some(bytes) = activity_rx.recv() => {
-                if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<ActivityNotification>>(&bytes) {
-                    if notif.method == METHOD_NOTIFY_ACTIVITY {
-                        app.activity.push_notification(&notif.params, true);
-                    }
+                if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<ActivityNotification>>(&bytes)
+                    && notif.method == METHOD_NOTIFY_ACTIVITY
+                {
+                    app.activity.push_notification(&notif.params, true);
                 }
                 terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
@@ -300,20 +300,14 @@ async fn handle_normal(
                 KeyCode::Char('[') | KeyCode::BackTab => {
                     app.prev_inspector_tab();
                 }
-                KeyCode::Char('d') => {
-                    if left_cursor_is_todo(app) {
-                        run_lifecycle_left(app, client, "done").await;
-                    }
+                KeyCode::Char('d') if left_cursor_is_todo(app) => {
+                    run_lifecycle_left(app, client, "done").await;
                 }
-                KeyCode::Char('c') => {
-                    if left_cursor_is_todo(app) {
-                        run_lifecycle_left(app, client, "cancel").await;
-                    }
+                KeyCode::Char('c') if left_cursor_is_todo(app) => {
+                    run_lifecycle_left(app, client, "cancel").await;
                 }
-                KeyCode::Char('b') => {
-                    if left_cursor_is_todo(app) {
-                        run_lifecycle_left(app, client, "block").await;
-                    }
+                KeyCode::Char('b') if left_cursor_is_todo(app) => {
+                    run_lifecycle_left(app, client, "block").await;
                 }
                 KeyCode::Enter => {
                     let entry = {
@@ -675,10 +669,8 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                             if let Some(e) = &mut app.detail_entry {
                                 let toggled_set: std::collections::HashSet<String> =
                                     toggled_tags.iter().cloned().collect();
-                                if let Some(p) = &e.project {
-                                    if toggled_set.contains(&format!("project:{}", p.0)) {
-                                        e.project = None;
-                                    }
+                                if e.project.as_ref().is_some_and(|p| toggled_set.contains(&format!("project:{}", p.0))) {
+                                    e.project = None;
                                 }
                                 e.tags.principal.retain(|t| {
                                     !toggled_set.contains(&format!("{}:{}", t.prefix(), t.value()))
@@ -796,10 +788,8 @@ async fn handle_command(
             let cmd = app.command.trim().to_string();
             app.command.clear();
             app.mode = Mode::Normal;
-            if !cmd.is_empty() {
-                if run_command(app, client, &cmd).await {
-                    return Ok(true);
-                }
+            if !cmd.is_empty() && run_command(app, client, &cmd).await {
+                return Ok(true);
             }
         }
         KeyCode::Backspace => {
