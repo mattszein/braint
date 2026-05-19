@@ -814,16 +814,34 @@ impl App {
                     .unwrap_or_default();
                 let ago = theme::time_ago(e.created_at.physical_ms);
 
-                let line = Line::from(vec![
+                // First tag chip: principal first, then free.
+                let first_tag: Option<Span> = e.tags.principal.first().map(|t| {
+                    Span::styled(
+                        format!(" {}:{} ", t.prefix(), t.value()),
+                        Style::default().bg(theme_secondary).fg(Color::Black),
+                    )
+                }).or_else(|| e.tags.free.first().map(|f| {
+                    Span::styled(
+                        format!(" #{f} "),
+                        Style::default().bg(Color::DarkGray).fg(Color::White),
+                    )
+                }));
+
+                let mut spans = vec![
                     Span::raw(" "),
                     Span::styled(glyph, Style::default().fg(glyph_color)),
                     Span::raw(" "),
                     Span::styled(badge, Style::default().fg(badge_color)),
                     Span::raw(" "),
                     Span::raw(body_preview),
-                    Span::styled(proj, Style::default().fg(theme_secondary)),
-                    Span::styled(format!(" {ago}"), Style::default().fg(Color::DarkGray)),
-                ]);
+                ];
+                if let Some(chip) = first_tag {
+                    spans.push(Span::raw(" "));
+                    spans.push(chip);
+                }
+                spans.push(Span::styled(proj, Style::default().fg(theme_secondary)));
+                spans.push(Span::styled(format!(" {ago}"), Style::default().fg(Color::DarkGray)));
+                let line = Line::from(spans);
                 ListItem::new(line)
             })
             .collect();
@@ -1236,22 +1254,30 @@ impl App {
         };
         let proj_str = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
 
-        let tags_str = {
-            let mut parts: Vec<String> = Vec::new();
+        // Build tag chips: principal tags with secondary bg, free tags with DarkGray bg.
+        let tag_chips: Vec<Span> = {
+            let mut spans: Vec<Span> = vec![Span::styled("  Tags:    ", Style::default().fg(Color::DarkGray))];
+            let secondary = self.theme.secondary;
+            let mut any = false;
             if let Some(p) = &entry.project {
-                parts.push(format!("project:{}", p.0));
+                spans.push(Span::styled(format!(" project:{} ", p.0), Style::default().bg(secondary).fg(Color::Black)));
+                spans.push(Span::raw(" "));
+                any = true;
             }
             for t in &entry.tags.principal {
-                parts.push(format!("{}:{}", t.prefix(), t.value()));
+                spans.push(Span::styled(format!(" {}:{} ", t.prefix(), t.value()), Style::default().bg(secondary).fg(Color::Black)));
+                spans.push(Span::raw(" "));
+                any = true;
             }
             for ft in &entry.tags.free {
-                parts.push(format!("#{ft}"));
+                spans.push(Span::styled(format!(" #{ft} "), Style::default().bg(Color::DarkGray).fg(Color::White)));
+                spans.push(Span::raw(" "));
+                any = true;
             }
-            if parts.is_empty() {
-                "—".to_string()
-            } else {
-                parts.join("  ")
+            if !any {
+                spans.push(Span::styled("—", Style::default().fg(Color::DarkGray)));
             }
+            spans
         };
 
         let body_display = if let Some(buf) = &self.edit_buffer {
@@ -1266,7 +1292,7 @@ impl App {
             Line::from(format!("  Kind:    {kind_str}  [K] cycle")),
             Line::from(format!("  Project: {proj_str}")),
             Line::from(format!("  Status:  {status_str}")),
-            Line::from(format!("  Tags:    {tags_str}")),
+            Line::from(tag_chips),
             Line::from(""),
             Line::from(body_display),
             Line::from(""),
