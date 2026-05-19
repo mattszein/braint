@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::app::{App, AppView, Mode, PanelFocus};
+use super::app::{App, Mode, PanelFocus};
 use super::effects::EffectId;
 use braint_client::Client;
 use braint_core::parse_verb;
@@ -151,6 +151,7 @@ pub async fn run<B: Backend>(
                 if !app.daemon_ok {
                     app.throbber_state.calc_next();
                 }
+                app.tick_status();
                 terminal.draw(|f| app.render(f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
         }
@@ -205,6 +206,7 @@ async fn handle_key(
         Mode::Command => handle_command(app, key, client).await,
         Mode::Search => handle_search(app, key),
         Mode::TagFilter => handle_tag_filter(app, key),
+        Mode::GlobalFilter => handle_global_filter(app, key),
     }
 }
 
@@ -238,42 +240,12 @@ async fn handle_normal(
             app.tag_filter.clear();
             return Ok(false);
         }
-        KeyCode::Char('t') => {
-            app.view = match app.view {
-                AppView::Inspector => AppView::Tasks,
-                AppView::Tasks => AppView::Inspector,
-            };
+        KeyCode::Char('*') => {
+            app.mode = Mode::GlobalFilter;
+            app.global_filter.clear();
             return Ok(false);
         }
         _ => {}
-    }
-
-    // Tasks full-screen view.
-    if app.view == AppView::Tasks {
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                app.tasks.nav_next_all();
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                app.tasks.nav_prev_all();
-            }
-            KeyCode::Char('s') => {
-                app.tasks.status_filter = app.tasks.status_filter.next();
-            }
-            KeyCode::Char('d') => run_lifecycle_tasks(app, client, "done").await,
-            KeyCode::Char('c') => run_lifecycle_tasks(app, client, "cancel").await,
-            KeyCode::Char('b') => run_lifecycle_tasks(app, client, "block").await,
-            KeyCode::Enter => {
-                if let Some(entry) = app.tasks.all_selected_entry() {
-                    app.detail_entry = Some(entry.clone());
-                    app.delete_confirm = false;
-                    app.edit_buffer = None;
-                    app.pending_effects.push(EffectId::OverlayOpen);
-                }
-            }
-            _ => {}
-        }
-        return Ok(false);
     }
 
     // Inspector view — panel navigation via Ctrl+h/l/j/k.
@@ -369,16 +341,22 @@ async fn handle_normal(
         PanelFocus::Today => {
             match key.code {
                 KeyCode::Char('j') | KeyCode::Down => {
-                    app.tasks.nav_next_today();
+                    app.tasks.nav_next_panel();
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
-                    app.tasks.nav_prev_today();
+                    app.tasks.nav_prev_panel();
+                }
+                KeyCode::Char('s') => {
+                    app.tasks.status_filter = app.tasks.status_filter.next();
+                }
+                KeyCode::Char('w') => {
+                    app.tasks.date_filter = app.tasks.date_filter.next();
                 }
                 KeyCode::Char('d') => run_lifecycle_today(app, client, "done").await,
                 KeyCode::Char('c') => run_lifecycle_today(app, client, "cancel").await,
                 KeyCode::Char('b') => run_lifecycle_today(app, client, "block").await,
                 KeyCode::Enter => {
-                    if let Some(entry) = app.tasks.today_selected_entry() {
+                    if let Some(entry) = app.tasks.panel_selected_entry() {
                         app.detail_entry = Some(entry.clone());
                         app.delete_confirm = false;
                         app.edit_buffer = None;
@@ -515,8 +493,8 @@ async fn handle_delete_confirm(
                     .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
                     .await
                 {
-                    Ok(_) => app.status = "deleted".to_string(),
-                    Err(e) => app.status = format!("error: {e}"),
+                    Ok(_) => app.set_status("deleted"),
+                    Err(e) => app.set_status(format!("error: {e}")),
                 }
             }
             app.delete_confirm = false;
@@ -548,11 +526,11 @@ async fn handle_edit_buffer(app: &mut App, key: crossterm::event::KeyEvent, clie
                         if let Some(e) = &mut app.detail_entry {
                             e.body = body.clone();
                         }
-                        app.status = "updated".to_string();
+                        app.set_status("updated");
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        app.status = format!("error: {e}");
+                        app.set_status(format!("error: {e}"));
                     }
                 }
                 app.edit_buffer = None;
@@ -610,7 +588,7 @@ async fn handle_tag_input(app: &mut App, key: crossterm::event::KeyEvent, client
                         .await
                     {
                         Ok(braint_proto::IngestResponse::Committed { entry_id: eid, .. }) => {
-                            app.status = format!("tagged: {}", &eid.to_string()[..8]);
+                            app.set_status(format!("tagged: {}", &eid.to_string()[..8]));
                             if let (Ok(inv), Some(e)) =
                                 (parse_verb(&text), app.detail_entry.as_mut())
                             {
@@ -631,7 +609,7 @@ async fn handle_tag_input(app: &mut App, key: crossterm::event::KeyEvent, client
                         }
                         Ok(_) => {}
                         Err(e) => {
-                            app.status = format!("error: {e}");
+                            app.set_status(format!("error: {e}"));
                         }
                     }
                 }
@@ -693,7 +671,7 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                         .await
                     {
                         Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                            app.status = format!("untagged: {}", &entry_id.to_string()[..8]);
+                            app.set_status(format!("untagged: {}", &entry_id.to_string()[..8]));
                             if let Some(e) = &mut app.detail_entry {
                                 let toggled_set: std::collections::HashSet<String> =
                                     toggled_tags.iter().cloned().collect();
@@ -711,7 +689,7 @@ async fn handle_tag_remove(app: &mut App, key: crossterm::event::KeyEvent, clien
                         }
                         Ok(_) => {}
                         Err(e) => {
-                            app.status = format!("error: {e}");
+                            app.set_status(format!("error: {e}"));
                         }
                     }
                 }
@@ -743,12 +721,31 @@ fn handle_tag_filter(app: &mut App, key: crossterm::event::KeyEvent) -> crate::e
     Ok(false)
 }
 
+fn handle_global_filter(app: &mut App, key: crossterm::event::KeyEvent) -> crate::error::Result<bool> {
+    match key.code {
+        KeyCode::Esc => {
+            app.global_filter.clear();
+            app.mode = Mode::Normal;
+        }
+        KeyCode::Enter => {
+            app.mode = Mode::Normal;
+        }
+        KeyCode::Backspace => {
+            app.global_filter.pop();
+        }
+        KeyCode::Char(c) => {
+            app.global_filter.push(c);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
 fn next_kind(kind: braint_proto::EntryKind) -> braint_proto::EntryKind {
     match kind {
         braint_proto::EntryKind::Idea => braint_proto::EntryKind::Todo,
         braint_proto::EntryKind::Todo => braint_proto::EntryKind::Note,
-        braint_proto::EntryKind::Note => braint_proto::EntryKind::Capture,
-        braint_proto::EntryKind::Capture => braint_proto::EntryKind::Idea,
+        braint_proto::EntryKind::Note => braint_proto::EntryKind::Idea,
     }
 }
 
@@ -757,7 +754,6 @@ fn kind_str(kind: braint_proto::EntryKind) -> &'static str {
         braint_proto::EntryKind::Idea => "idea",
         braint_proto::EntryKind::Todo => "todo",
         braint_proto::EntryKind::Note => "note",
-        braint_proto::EntryKind::Capture => "capture",
     }
 }
 
@@ -774,14 +770,14 @@ async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
         .await
     {
         Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-            app.status = format!("retyped: {}", &entry_id.to_string()[..8]);
+            app.set_status(format!("retyped: {}", &entry_id.to_string()[..8]));
             if let Some(e) = &mut app.detail_entry {
                 e.kind = new_kind;
             }
         }
         Ok(_) => {}
         Err(e) => {
-            app.status = format!("error: {e}");
+            app.set_status(format!("error: {e}"));
         }
     }
 }
@@ -817,26 +813,13 @@ async fn handle_command(
     Ok(false)
 }
 
-/// Lifecycle verb on the Tasks full-screen list selection.
-async fn run_lifecycle_tasks(app: &mut App, client: &mut Client, verb: &str) {
-    let entry_id = app.tasks.all_selected_entry().map(|e| e.id);
-    let id = match entry_id {
-        Some(id) if !id.0.is_nil() => id,
-        _ => {
-            app.status = "no task selected".to_string();
-            return;
-        }
-    };
-    send_lifecycle(app, client, verb, id).await;
-}
-
 /// Lifecycle verb on the Today panel selection (Inspector view).
 async fn run_lifecycle_today(app: &mut App, client: &mut Client, verb: &str) {
-    let entry_id = app.tasks.today_selected_entry().map(|e| e.id);
+    let entry_id = app.tasks.panel_selected_entry().map(|e| e.id);
     let id = match entry_id {
         Some(id) if !id.0.is_nil() => id,
         _ => {
-            app.status = "no task selected".to_string();
+            app.set_status("no task selected");
             return;
         }
     };
@@ -856,7 +839,7 @@ async fn run_lifecycle_left(app: &mut App, client: &mut Client, verb: &str) {
     let id = match entry_id {
         Some(id) if !id.0.is_nil() => id,
         _ => {
-            app.status = "no entry selected".to_string();
+            app.set_status("no entry selected");
             return;
         }
     };
@@ -869,7 +852,7 @@ async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str)
     let id = match entry_id {
         Some(id) if !id.0.is_nil() => id,
         _ => {
-            app.status = "no entry in detail".to_string();
+            app.set_status("no entry in detail");
             return;
         }
     };
@@ -889,11 +872,11 @@ async fn send_lifecycle(
         .await
     {
         Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-            app.status = format!("{verb}: {}", &entry_id.to_string()[..8]);
+            app.set_status(format!("{verb}: {}", &entry_id.to_string()[..8]));
         }
         Ok(_) => {}
         Err(e) => {
-            app.status = format!("error: {e}");
+            app.set_status(format!("error: {e}"));
         }
     }
 }
@@ -904,7 +887,7 @@ async fn run_command(app: &mut App, client: &mut Client, cmd: &str) -> bool {
     }
     match parse_verb(cmd) {
         Err(e) => {
-            app.status = format!("error: {e}");
+            app.set_status(format!("error: {e}"));
         }
         Ok(_) => {
             let req = IngestRequest {
@@ -916,13 +899,13 @@ async fn run_command(app: &mut App, client: &mut Client, cmd: &str) -> bool {
                 .await
             {
                 Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                    app.status = format!("captured: {entry_id}");
+                    app.set_status(format!("captured: {entry_id}"));
                 }
                 Ok(braint_proto::IngestResponse::Pending { pending_id, .. }) => {
-                    app.status = format!("pending: {pending_id}");
+                    app.set_status(format!("pending: {pending_id}"));
                 }
                 Err(e) => {
-                    app.status = format!("error: {e}");
+                    app.set_status(format!("error: {e}"));
                 }
             }
         }

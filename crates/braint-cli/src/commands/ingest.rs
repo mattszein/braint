@@ -53,7 +53,6 @@ fn kind_action(kind: EntryKind) -> &'static str {
         EntryKind::Idea => "idea added",
         EntryKind::Todo => "todo added",
         EntryKind::Note => "note added",
-        EntryKind::Capture => "captured",
     }
 }
 

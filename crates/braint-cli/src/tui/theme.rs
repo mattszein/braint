@@ -38,7 +38,6 @@ impl Theme {
             EntryKind::Idea => self.accent,
             EntryKind::Todo => self.secondary,
             EntryKind::Note => Color::Yellow,
-            EntryKind::Capture => Color::White,
         }
     }
 }
@@ -93,7 +92,6 @@ pub fn kind_badge(kind: EntryKind) -> &'static str {
         EntryKind::Idea => "idea",
         EntryKind::Todo => "todo",
         EntryKind::Note => "note",
-        EntryKind::Capture => "cap ",
     }
 }
 

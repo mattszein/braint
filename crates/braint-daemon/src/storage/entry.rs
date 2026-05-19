@@ -6,17 +6,15 @@ pub fn encode_kind(kind: EntryKind) -> &'static str {
         EntryKind::Idea => "idea",
         EntryKind::Todo => "todo",
         EntryKind::Note => "note",
-        EntryKind::Capture => "capture",
     }
 }
 
 /// Decode a storage string back into an [`EntryKind`].
 pub fn decode_kind(s: &str) -> Option<EntryKind> {
     match s {
-        "idea" => Some(EntryKind::Idea),
+        "idea" | "capture" => Some(EntryKind::Idea),
         "todo" => Some(EntryKind::Todo),
         "note" => Some(EntryKind::Note),
-        "capture" => Some(EntryKind::Capture),
         _ => None,
     }
 }

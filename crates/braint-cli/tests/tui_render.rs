@@ -24,7 +24,7 @@ fn initial_render_is_stable() {
         .iter()
         .map(|c| c.symbol().to_string())
         .collect();
-    assert!(rendered.contains("Today"), "should have Today panel");
+    assert!(rendered.contains("Tasks"), "should have Tasks panel");
     assert!(rendered.contains("Activity"), "should have Activity panel");
 }
 

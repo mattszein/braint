@@ -147,7 +147,7 @@ async fn handle_plugin_response(
             // Return a synthetic "committed" with a nil UUID to signal no-op.
             Ok(IngestResponse::Committed {
                 entry_id: EntryId(uuid::Uuid::nil()),
-                kind: braint_proto::EntryKind::Capture,
+                kind: braint_proto::EntryKind::Idea,
                 body: String::new(),
             })
         }

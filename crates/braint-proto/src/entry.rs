@@ -24,7 +24,6 @@ pub enum EntryKind {
     Idea,
     Todo,
     Note,
-    Capture,
 }
 
 /// Hybrid Logical Clock: (physical_ms, logical, device_id).

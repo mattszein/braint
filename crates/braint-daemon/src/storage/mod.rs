@@ -169,7 +169,7 @@ impl Storage {
                     )
                 })?,
             );
-            let kind = entry::decode_kind(&kind_str).unwrap_or(EntryKind::Capture);
+            let kind = entry::decode_kind(&kind_str).unwrap_or(EntryKind::Idea);
             Ok(ActivityRow { seq, ts_ms, change, entry_id, kind, body_preview, project })
         })?;
         let mut result = Vec::new();

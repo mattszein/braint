@@ -30,7 +30,7 @@ fn main() {
                 };
                 let entry = Entry {
                     id: EntryId::generate(),
-                    kind: EntryKind::Capture,
+                    kind: EntryKind::Idea,
                     body,
                     project: None,
                     tags: TagSet::default(),

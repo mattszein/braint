@@ -111,7 +111,7 @@ fn note_for_project_with_separator() {
 fn capture_no_separator() {
     check(Case {
         input: "capture try cr-sqlite",
-        kind: Some(EntryKind::Capture),
+        kind: Some(EntryKind::Idea),
         body: "try cr-sqlite",
         project: None,
         principal: vec![],
@@ -453,7 +453,7 @@ fn todo_for_project_with_separator() {
 fn capture_for_project_hash_tag_with_separator() {
     check(Case {
         input: "capture for scratch-pad \u{2014} quick note #important",
-        kind: Some(EntryKind::Capture),
+        kind: Some(EntryKind::Idea),
         body: "quick note #important",
         project: Some("scratch-pad"),
         principal: vec![],

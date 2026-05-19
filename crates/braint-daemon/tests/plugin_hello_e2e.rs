@@ -39,7 +39,7 @@ async fn hello_plugin_routes_and_responds() {
 
     match resp {
         IngestResponse::Committed { kind, body, .. } => {
-            assert_eq!(kind, EntryKind::Capture);
+            assert_eq!(kind, EntryKind::Idea);
             assert_eq!(body, "hello world");
         }
         IngestResponse::Pending { .. } => panic!("expected Committed, got Pending"),

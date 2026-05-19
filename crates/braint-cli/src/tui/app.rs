@@ -25,12 +25,34 @@ pub enum Mode {
     Help,
     Search,
     TagFilter,
+    GlobalFilter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
     Inspector,
-    Tasks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DateFilter {
+    #[default]
+    Today,
+    All,
+}
+
+impl DateFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            DateFilter::Today => "today",
+            DateFilter::All => "all",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            DateFilter::Today => DateFilter::All,
+            DateFilter::All => DateFilter::Today,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,7 +184,7 @@ impl ActivityPanel {
 
     pub fn push_notification(&mut self, n: &braint_proto::ActivityNotification, prepend: bool) {
         let kind_str = match n.kind {
-            EntryKind::Idea | EntryKind::Capture => "idea",
+            EntryKind::Idea => "idea",
             EntryKind::Todo => "todo",
             EntryKind::Note => "note",
         };
@@ -200,7 +222,9 @@ pub struct TasksPanel {
     pub entries: Vec<Entry>,
     pub today_state: ListState,
     pub all_state: ListState,
+    pub panel_state: ListState,
     pub status_filter: StatusFilter,
+    pub date_filter: DateFilter,
 }
 
 impl Default for TasksPanel {
@@ -215,7 +239,9 @@ impl TasksPanel {
             entries: Vec::new(),
             today_state: ListState::default(),
             all_state: ListState::default(),
+            panel_state: ListState::default(),
             status_filter: StatusFilter::Open,
+            date_filter: DateFilter::default(),
         }
     }
 
@@ -314,21 +340,69 @@ impl TasksPanel {
             .unwrap_or(0);
         self.all_state.select(Some(i));
     }
+
+    pub fn panel_entries(&self, date_filter: DateFilter) -> Vec<&Entry> {
+        self.entries
+            .iter()
+            .filter(|e| {
+                if !self.status_filter.matches(e) {
+                    return false;
+                }
+                match date_filter {
+                    DateFilter::Today => e
+                        .tags
+                        .principal
+                        .iter()
+                        .any(|t| matches!(t, PrincipalTag::When(w) if w == "today")),
+                    DateFilter::All => true,
+                }
+            })
+            .collect()
+    }
+
+    pub fn panel_selected_entry(&self) -> Option<&Entry> {
+        let entries = self.panel_entries(self.date_filter);
+        self.panel_state.selected().and_then(|i| entries.get(i).copied())
+    }
+
+    pub fn nav_next_panel(&mut self) {
+        let len = self.panel_entries(self.date_filter).len();
+        if len == 0 {
+            return;
+        }
+        let i = self.panel_state.selected().map(|i| (i + 1) % len).unwrap_or(0);
+        self.panel_state.select(Some(i));
+    }
+
+    pub fn nav_prev_panel(&mut self) {
+        let len = self.panel_entries(self.date_filter).len();
+        if len == 0 {
+            return;
+        }
+        let i = self
+            .panel_state
+            .selected()
+            .map(|i| if i == 0 { len - 1 } else { i - 1 })
+            .unwrap_or(0);
+        self.panel_state.select(Some(i));
+    }
 }
 
 pub struct App {
     pub mode: Mode,
     pub view: AppView,
     pub panel_focus: PanelFocus,
-    /// 0=all  1=scratch(capture)  2=notes  3=ideas
+    /// 0=all  1=scratch(ideas)  2=notes  3=ideas
     pub inspector_tab: usize,
     pub scratch: ScratchPanel,
     pub activity: ActivityPanel,
     pub tasks: TasksPanel,
     pub command: String,
     pub status: String,
+    pub status_expires: Option<std::time::Instant>,
     pub search_query: String,
     pub tag_filter: String,
+    pub global_filter: String,
     pub detail_entry: Option<Entry>,
     pub delete_confirm: bool,
     pub edit_buffer: Option<String>,
@@ -364,8 +438,10 @@ impl App {
             tasks: TasksPanel::new(),
             command: String::new(),
             status: String::new(),
+            status_expires: None,
             search_query: String::new(),
             tag_filter: String::new(),
+            global_filter: String::new(),
             detail_entry: None,
             delete_confirm: false,
             edit_buffer: None,
@@ -380,6 +456,20 @@ impl App {
             effects: EffectManager::default(),
             pending_effects: Vec::new(),
             last_frame: Instant::now(),
+        }
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = msg.into();
+        self.status_expires = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    }
+
+    pub fn tick_status(&mut self) {
+        if let Some(exp) = self.status_expires {
+            if std::time::Instant::now() >= exp {
+                self.status.clear();
+                self.status_expires = None;
+            }
         }
     }
 
@@ -408,10 +498,10 @@ impl App {
                 }
             }
             PanelFocus::Today => {
-                if self.tasks.today_state.selected().is_none()
-                    && !self.tasks.today_entries().is_empty()
+                if self.tasks.panel_state.selected().is_none()
+                    && !self.tasks.panel_entries(self.tasks.date_filter).is_empty()
                 {
-                    self.tasks.today_state.select(Some(0));
+                    self.tasks.panel_state.select(Some(0));
                 }
             }
             PanelFocus::Activity => {}
@@ -431,37 +521,36 @@ impl App {
 
     /// Entry currently under the navigation cursor (used by detail strip).
     pub fn cursor_entry(&self) -> Option<&Entry> {
-        match self.view {
-            AppView::Tasks => self.tasks.all_selected_entry(),
-            AppView::Inspector => match self.panel_focus {
-                PanelFocus::Left => {
-                    let visible = self.left_panel_entries();
-                    self.scratch
-                        .list_state
-                        .selected()
-                        .and_then(|i| visible.get(i).copied())
-                }
-                PanelFocus::Today => self.tasks.today_selected_entry(),
-                PanelFocus::Activity => None,
-            },
+        match self.panel_focus {
+            PanelFocus::Left => {
+                let visible = self.left_panel_entries();
+                self.scratch
+                    .list_state
+                    .selected()
+                    .and_then(|i| visible.get(i).copied())
+            }
+            PanelFocus::Today => self.tasks.panel_selected_entry(),
+            PanelFocus::Activity => None,
         }
     }
 
-    /// Visible entries in the left panel after tab + search + tag filters.
+    /// Visible entries in the left panel after tab + search + tag + global filters.
     pub fn left_panel_entries(&self) -> Vec<&Entry> {
         let query = self.search_query.to_lowercase();
         let tag_f = &self.tag_filter;
+        let global_f = self.global_filter.to_lowercase();
         self.scratch
             .entries
             .iter()
             .filter(|e| match self.inspector_tab {
-                1 => matches!(e.kind, EntryKind::Capture),
+                1 => matches!(e.kind, EntryKind::Idea),
                 2 => matches!(e.kind, EntryKind::Note),
                 3 => matches!(e.kind, EntryKind::Idea),
                 _ => true,
             })
             .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
             .filter(|e| entry_matches_tag_filter(e, tag_f))
+            .filter(|e| global_f.is_empty() || e.body.to_lowercase().contains(&global_f))
             .collect()
     }
 
@@ -471,11 +560,11 @@ impl App {
 
     fn tab_counts(&self) -> (usize, usize, usize, usize) {
         let total = self.scratch.entries.len();
-        let scratch = self
+        let ideas = self
             .scratch
             .entries
             .iter()
-            .filter(|e| matches!(e.kind, EntryKind::Capture))
+            .filter(|e| matches!(e.kind, EntryKind::Idea))
             .count();
         let notes = self
             .scratch
@@ -483,13 +572,7 @@ impl App {
             .iter()
             .filter(|e| matches!(e.kind, EntryKind::Note))
             .count();
-        let ideas = self
-            .scratch
-            .entries
-            .iter()
-            .filter(|e| matches!(e.kind, EntryKind::Idea))
-            .count();
-        (total, scratch, notes, ideas)
+        (total, ideas, notes, ideas)
     }
 
     pub fn build_tag_remove_items(entry: &Entry) -> Vec<String> {
@@ -524,12 +607,7 @@ impl App {
             .split(size);
 
         self.render_topbar(f, outer[0]);
-
-        match self.view {
-            AppView::Inspector => self.render_inspector(f, outer[1]),
-            AppView::Tasks => self.render_tasks_fullscreen(f, outer[1]),
-        }
-
+        self.render_inspector(f, outer[1]);
         self.render_detail_strip(f, outer[2]);
         self.render_footer(f, outer[3]);
 
@@ -551,11 +629,6 @@ impl App {
             .constraints([Constraint::Min(0), Constraint::Length(3)])
             .split(area);
 
-        let view_str = match self.view {
-            AppView::Inspector => "inspector",
-            AppView::Tasks => "tasks",
-        };
-
         let mut spans = vec![
             Span::raw(" "),
             Span::styled(
@@ -565,7 +638,7 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!(" · {view_str}"),
+                " · inspector",
                 Style::default().fg(Color::DarkGray),
             ),
         ];
@@ -580,6 +653,12 @@ impl App {
             spans.push(Span::styled(
                 format!("  #\"{}\"", self.tag_filter),
                 Style::default().fg(self.theme.secondary),
+            ));
+        }
+        if !self.global_filter.is_empty() {
+            spans.push(Span::styled(
+                format!("  *\"{}\"", self.global_filter),
+                Style::default().fg(Color::Yellow),
             ));
         }
 
@@ -612,7 +691,7 @@ impl App {
             .split(cols[1]);
 
         self.render_left_panel(f, cols[0]);
-        self.render_today_panel(f, right[0]);
+        self.render_tasks_panel(f, right[0]);
         self.render_activity_panel(f, right[1]);
     }
 
@@ -675,10 +754,10 @@ impl App {
             .split(inner);
 
         // Tabs
-        let (all_c, scratch_c, notes_c, ideas_c) = self.tab_counts();
+        let (all_c, ideas_tab_c, notes_c, ideas_c) = self.tab_counts();
         let tab_titles = vec![
             format!(" all({all_c}) "),
-            format!(" scratch({scratch_c}) "),
+            format!(" ideas({ideas_tab_c}) "),
             format!(" notes({notes_c}) "),
             format!(" ideas({ideas_c}) "),
         ];
@@ -721,7 +800,6 @@ impl App {
                     EntryKind::Idea => theme_accent,
                     EntryKind::Todo => theme_secondary,
                     EntryKind::Note => Color::Yellow,
-                    EntryKind::Capture => Color::White,
                 };
 
                 // glyph(1) + spaces(2) + badge(4) + space(1) + proj(10) + time(4) + padding(4)
@@ -761,7 +839,7 @@ impl App {
         f.render_stateful_widget(list, inner_chunks[1], &mut self.scratch.list_state);
     }
 
-    fn render_today_panel(&mut self, f: &mut Frame, area: Rect) {
+    fn render_tasks_panel(&mut self, f: &mut Frame, area: Rect) {
         let focused = self.panel_focus == PanelFocus::Today;
         let border_color = if focused {
             self.theme.accent
@@ -769,8 +847,14 @@ impl App {
             self.theme.border_dim
         };
 
-        let today_len = self.tasks.today_entries().len();
-        let title = format!(" Today ({today_len}) ");
+        let date_filter = self.tasks.date_filter;
+        let panel_len = self.tasks.panel_entries(date_filter).len();
+        let title = format!(
+            " Tasks ({}) [{} · {}] ",
+            panel_len,
+            self.tasks.status_filter.label(),
+            self.tasks.date_filter.label()
+        );
 
         let block = Block::default()
             .borders(Borders::ALL)
@@ -783,23 +867,42 @@ impl App {
         // Materialize pending effects for this pane.
         self.materialize_pane_effects(area, focused);
 
-        if today_len == 0 {
+        // Split inner into: 1-line filter hint + list
+        let inner_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(0)])
+            .split(inner);
+
+        // Filter hint row
+        let hint = format!(
+            "  [s] {}  [w] {}",
+            self.tasks.status_filter.label(),
+            self.tasks.date_filter.label()
+        );
+        f.render_widget(
+            Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
+            inner_chunks[0],
+        );
+
+        let list_area = inner_chunks[1];
+
+        if panel_len == 0 {
             f.render_widget(
-                Paragraph::new("  Nothing for today.")
+                Paragraph::new("  Nothing here.")
                     .style(Style::default().fg(Color::DarkGray)),
-                inner,
+                list_area,
             );
             return;
         }
 
-        let list_width = inner.width as usize;
+        let list_width = list_area.width as usize;
         let theme_status_open = self.theme.status_open;
         let theme_status_done = self.theme.status_done;
         let theme_status_blocked = self.theme.status_blocked;
         let theme_status_cancelled = self.theme.status_cancelled;
 
-        let today = self.tasks.today_entries();
-        let items: Vec<ListItem> = today
+        let panel_entries = self.tasks.panel_entries(date_filter);
+        let items: Vec<ListItem> = panel_entries
             .iter()
             .map(|e| {
                 let status_str = entry_status(e);
@@ -848,7 +951,7 @@ impl App {
             )
             .highlight_symbol("▶ ");
 
-        f.render_stateful_widget(list, inner, &mut self.tasks.today_state);
+        f.render_stateful_widget(list, list_area, &mut self.tasks.panel_state);
     }
 
     fn render_activity_panel(&mut self, f: &mut Frame, area: Rect) {
@@ -888,115 +991,6 @@ impl App {
             .collect();
 
         f.render_widget(List::new(items), inner);
-    }
-
-    fn render_tasks_fullscreen(&mut self, f: &mut Frame, area: Rect) {
-        let sf = self.tasks.status_filter;
-        let filtered = self.tasks.filtered_entries();
-        let total = self.tasks.entries.len();
-
-        let border_color = self.theme.accent;
-        let title = format!(
-            " Tasks ({}/{}) [s: {}] ",
-            filtered.len(),
-            total,
-            sf.label()
-        );
-
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .title(title);
-
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-
-        let list_width = inner.width as usize;
-        let theme_status_open = self.theme.status_open;
-        let theme_status_done = self.theme.status_done;
-        let theme_status_blocked = self.theme.status_blocked;
-        let theme_status_cancelled = self.theme.status_cancelled;
-
-        let items: Vec<ListItem> = filtered
-            .iter()
-            .map(|e| {
-                let status_str = entry_status(e);
-                let glyph = theme::status_glyph(status_str);
-                let glyph_color = match status_str {
-                    "done" => theme_status_done,
-                    "blocked" => theme_status_blocked,
-                    "cancelled" => theme_status_cancelled,
-                    _ => theme_status_open,
-                };
-                let proj = e
-                    .project
-                    .as_ref()
-                    .map(|p| p.0.as_str())
-                    .unwrap_or("—");
-                let priority = e
-                    .tags
-                    .principal
-                    .iter()
-                    .find_map(|t| {
-                        if let PrincipalTag::Priority(p) = t {
-                            Some(p.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or("");
-                let when = e
-                    .tags
-                    .principal
-                    .iter()
-                    .find_map(|t| {
-                        if let PrincipalTag::When(w) = t {
-                            Some(w.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or("");
-
-                let proj_w = 12usize;
-                let pri_w = 4usize;
-                let when_w = 6usize;
-                let fixed = 2 + proj_w + pri_w + when_w + 4;
-                let body_width = list_width.saturating_sub(fixed);
-                let body = truncate_str(&e.body, body_width);
-                let dim = status_str == "done" || status_str == "cancelled";
-                let body_color = if dim { Color::DarkGray } else { Color::Reset };
-
-                let line = Line::from(vec![
-                    Span::styled(glyph, Style::default().fg(glyph_color)),
-                    Span::raw(" "),
-                    Span::styled(body, Style::default().fg(body_color)),
-                    Span::styled(
-                        format!("  {proj:<proj_w$}"),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(
-                        format!(" {priority:<pri_w$}"),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(
-                        format!(" {when:<when_w$}"),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]);
-                ListItem::new(line)
-            })
-            .collect();
-
-        let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("▶ ");
-
-        f.render_stateful_widget(list, inner, &mut self.tasks.all_state);
     }
 
     fn render_detail_strip(&self, f: &mut Frame, area: Rect) {
@@ -1108,13 +1102,21 @@ impl App {
     fn render_footer(&self, f: &mut Frame, area: Rect) {
         // Input modes: command line at bottom with yellow text, no background.
         match self.mode {
-            Mode::Command | Mode::Search | Mode::TagFilter => {
+            Mode::Command | Mode::TagFilter => {
                 let text = match self.mode {
                     Mode::Command => format!(" :{}_", self.command),
-                    Mode::Search => format!(" /{}_", self.search_query),
                     Mode::TagFilter => format!(" #{}_", self.tag_filter),
                     _ => unreachable!(),
                 };
+                f.render_widget(
+                    Paragraph::new(text)
+                        .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                    area,
+                );
+                return;
+            }
+            Mode::GlobalFilter => {
+                let text = format!("  *\"{}_\"", self.global_filter);
                 f.render_widget(
                     Paragraph::new(text)
                         .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
@@ -1140,21 +1142,16 @@ impl App {
         }
 
         // Normal hints: accent bg, black text — vim-style statusbar.
-        let text = match self.view {
-            AppView::Tasks => {
-                " j/k  d/c/b lifecycle  s filter  t inspector  Enter detail  ? help  :q quit"
+        let text = match self.panel_focus {
+            PanelFocus::Left => {
+                " j/k  Tab/] tabs  / search  * global  ^h/l panel  ? help  :q quit"
             }
-            AppView::Inspector => match self.panel_focus {
-                PanelFocus::Left => {
-                    " j/k  Tab/] tabs  / search  ^h/l panel  t tasks  ? help  :q quit"
-                }
-                PanelFocus::Today => {
-                    " j/k  d done  c cancel  b block  ^h left  ^j activity  Esc back"
-                }
-                PanelFocus::Activity => {
-                    " j/k scroll  ^k today  ^h left  Esc back  :q quit"
-                }
-            },
+            PanelFocus::Today => {
+                " j/k  d done  c cancel  b block  s status  w when  ^h left  ^j activity  Esc back"
+            }
+            PanelFocus::Activity => {
+                " j/k scroll  ^k today  ^h left  Esc back  :q quit"
+            }
         };
 
         f.render_widget(
@@ -1190,18 +1187,18 @@ impl App {
             Line::from("  Ctrl+l      focus Today panel"),
             Line::from("  Ctrl+j      Today → Activity"),
             Line::from("  Ctrl+k      Activity → Today"),
-            Line::from("  t           toggle tasks full-screen"),
             Line::from("  :           command mode"),
             Line::from("  /           search (filter by body text)"),
             Line::from("  #           tag filter"),
+            Line::from("  *           global filter (body substring, all panels)"),
             Line::from("  Enter       open full detail overlay"),
             Line::from("  Esc         back / close"),
             Line::from("  ?           toggle this help"),
             Line::from("  :q          quit"),
             Line::from(""),
-            Line::from("  Today / Tasks panel"),
+            Line::from("  Tasks panel"),
             Line::from("  d  mark done    c  cancel    b  block"),
-            Line::from("  s  cycle status filter (tasks view)"),
+            Line::from("  s  cycle status filter    w  cycle date filter"),
             Line::from(""),
             Line::from("  Detail overlay"),
             Line::from("  d/c/b  lifecycle   e  edit body   D  delete"),
@@ -1236,7 +1233,6 @@ impl App {
             EntryKind::Idea => "idea",
             EntryKind::Todo => "todo",
             EntryKind::Note => "note",
-            EntryKind::Capture => "capture",
         };
         let proj_str = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
 

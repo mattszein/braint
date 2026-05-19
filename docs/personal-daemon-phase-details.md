@@ -736,6 +736,69 @@ Add `tachyonfx` shader-like visual effects to the ratatui TUI for polish and fee
 
 ---
 
+## Phase 4h — TUI polish: status auto-clear, Capture removal, Tasks panel, global filter
+
+**Pre-flight check**
+- Phase 4g (TUI animations & effects) complete.
+- All tests green before starting.
+
+**Goal**
+
+Six targeted improvements to the TUI and data model:
+1. Status bar messages auto-clear after 3 seconds.
+2. `EntryKind::Capture` removed — all existing capture entries migrated to `idea` via SQL migration.
+3. Tasks panel replaces the old "Today" panel; the full-screen Tasks view is removed.
+4. Panel-local search bar renders inside the panel (not the footer).
+5. Global filter (`*` key) filters both panels simultaneously.
+6. Tag visual distinction: principal tags get secondary background, free tags get DarkGray.
+
+**Changes by area**
+
+*Status auto-clear*
+- `App` gains `status_expires: Option<Instant>`. `set_status(msg)` sets the message and an expiry 3 s from now. `tick_status()` clears when expired. Called in the 33 ms tick.
+- All `app.status = "..."` assignments replaced with `app.set_status("...")`.
+
+*EntryKind::Capture removal*
+- `braint-proto`: enum loses `Capture` variant.
+- `braint-core`: parser maps `"capture"` verb to `EntryKind::Idea`.
+- `braint-daemon/storage/entry.rs`: `decode_kind` maps `"capture"` → `Idea`; `encode_kind` has no Capture arm.
+- `braint-daemon/storage/mod.rs`: `.unwrap_or(EntryKind::Idea)` fallback.
+- `braint-daemon/handler/crud.rs`: `"capture"` in `parse_kind` → `Idea`; error message updated.
+- `braint-daemon/handler/ingest.rs`: `Noop` response uses `Idea`.
+- `braint-plugin-hello`: plugin creates `Idea` entries.
+- Migration `0004_remove_capture.sql`: `UPDATE entries SET kind = 'idea' WHERE kind = 'capture'`.
+- All TUI, CLI, and test files: `EntryKind::Capture` references removed or mapped to `Idea`.
+
+*Tasks panel replaces Today*
+- `AppView::Tasks` removed; only `AppView::Inspector` remains.
+- `DateFilter` enum added: `Today` (default) / `All`. `TasksPanel` gains `date_filter`, `panel_state`, `panel_entries(date_filter)`, `panel_selected_entry()`, `nav_next_panel()`, `nav_prev_panel()`.
+- `render_today_panel` renamed to `render_tasks_panel`; title shows status and date filter labels. `s` key cycles status, `w` key cycles date filter.
+- `render_tasks_fullscreen` removed. `t` key removed.
+
+*Panel-local search*
+- In `render_footer`: `Mode::Search` no longer shows in footer — search bar renders inside the left panel (below tabs row) or tasks panel (below filter hint).
+
+*Global filter*
+- `Mode::GlobalFilter` added. `App.global_filter: String` field.
+- `*` key enters GlobalFilter mode; Enter commits, Esc clears and exits.
+- Applied as additional body substring filter in both left panel and tasks panel.
+- Displayed in topbar when non-empty; shown in footer when in GlobalFilter mode.
+
+**Gotchas**
+- `set_status` uses `Instant::now()` which is monotonic; do not use `SystemTime`.
+- The `panel_entries` method borrows `self.entries` immutably; do not hold the borrow while also mutating `panel_state`. Always collect into a `Vec` first.
+- Tab 1 in the left panel now filters `Idea` (previously filtered `Capture`). Tab counts updated to use `Idea` for the second tab.
+
+**Definition of done**
+- `cargo build --workspace` — zero errors.
+- `cargo test --workspace` — all tests pass (104+).
+- Status messages disappear after 3 seconds in the TUI.
+- `capture <text>` CLI command stores as an idea (kind = idea).
+- Tasks panel shows `[s] open  [w] today` filter hint; `s` and `w` cycle filters.
+- `*` key opens global filter; both panels filter by body substring.
+
+---
+
 ## Phase 5 — Markdown files + notes plugin
 
 **Pre-flight check**

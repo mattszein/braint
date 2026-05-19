@@ -90,7 +90,7 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
         "idea" => Some(EntryKind::Idea),
         "todo" => Some(EntryKind::Todo),
         "note" => Some(EntryKind::Note),
-        "capture" => Some(EntryKind::Capture),
+        "capture" => Some(EntryKind::Idea),
         _ => None,
     };
 

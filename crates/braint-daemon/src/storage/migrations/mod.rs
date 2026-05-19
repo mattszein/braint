@@ -4,6 +4,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_entries", include_str!("0001_entries.sql")),
     ("0002_tags", include_str!("0002_tags.sql")),
     ("0003_activity", include_str!("0003_activity.sql")),
+    ("0004_remove_capture", include_str!("0004_remove_capture.sql")),
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
