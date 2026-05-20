@@ -328,7 +328,7 @@ let entry = an_entry().with_body("explore CRDTs").build();
 
 | Category | Examples | Where |
 |----------|----------|-------|
-| Creation | `idea`, `todo`, `note`, `capture` | Core |
+| Creation | `idea`, `task`, `note`, `capture` | Core |
 | Lifecycle | `done`, `cancel`, `block`, `unblock` | Core |
 | Universal mutation | `update`, `tag`, `delete` | Core |
 | Query | `find`, `list` | Core |
@@ -407,11 +407,43 @@ In-process pub/sub. Plugins publish on namespaced topics; subscribers receive; h
 - CRUD verbs: `view`, `update`, `delete`, `tag`, `untag`, `retype`
 - Lifecycle verbs use `invocation.body` (first token) for entry ID. Don't migrate — it works and tests cover it.
 - `PrincipalTag::Kind(String)` added for kind-change intent through existing verb grammar.
+- Phase 5 renames `EntryKind::Todo` → `EntryKind::Task` and the `todo` verb → `task` (Voxtype pronounces "to do" as two words).
+
+### Recurring Tasks (Phase 5+)
+
+- A normal `task` entry carries a `recurring:` principal tag (e.g., `recurring:daily`, `recurring:weekly`, `recurring:weekdays`).
+- A lightweight scheduler job scans for `recurring:*` tags and creates new `task` instances.
+- Each instance is a real entry (trackable individually) linked back to its parent template.
+- Schedule syntax: simple keywords for now (`daily`, `weekly`, `weekdays`). Cron-like syntax may be added later.
+- **May migrate to a dedicated template table** if the tag-based approach becomes unwieldy.
+
+### Category-Based Recurring (Phase 5+)
+
+- User-defined category tags determine how recurring tasks behave: `wellness:`, `habit:`, `routine:`, etc.
+- Categories are **not hardcoded** — the user invents them via tags.
+- The system queries by category to decide when/how to surface: `wellness:` surfaces during focus with `scope:always`; `habit:` is tracked for streaks; `routine:` is time-of-day bound.
+- A category is just a tag prefix that the scheduler and TUI know to query.
+
+### Task Linking (Phase 5+)
+
+- Any entry can link to any other entry via the `entry_links` table: `from_entry_id`, `to_entry_id`, `link_type`.
+- `link_type` values: `relates_to`, `parent_of`, `child_of`, `blocks`, `blocked_by`.
+- Works across all kinds (task ↔ idea, task ↔ note, task ↔ task).
+- Referential integrity on delete (cascade or restrict — TBD during implementation).
+- The TUI detail overlay shows linked entries. Focus view groups tasks with linked notes by project.
+
+### Origin & External ID (Phase 6a+)
+
+- Native entries: `origin:braint` (implicit — absent when created internally).
+- External entries (Fizzy): `origin:fizzy` + `external_id:<fizzy_card_id>` + `source:<board_name>`.
+- The `external_id:` prefix is namespaced per origin plugin (`fizzy:123`, `github:456`).
+- Two-way sync uses `external_id` to map braint entries back to external system records.
 
 ### Voice
 
 - Verb normalization strips `.,-_` from first token before matching.
 - Voice commits directly (no pending) as of Phase 3. Pending map still exists for CLI `confirm`/`cancel` commands.
+- `task` is the canonical creation verb (Voxtype transcribes "to do" as two words, not "todo").
 
 ### IPC
 

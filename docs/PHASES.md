@@ -12,8 +12,10 @@
 | 4d | Tag/untag + kind edit | TUI detail overlay tag modes, kind cycle, tag filter |
 | 4e | TUI redesign — Inspector | New layout, themes, PanelFocus, throbber |
 | 4f | Activity log | Persistent activity table, subscription wiring |
-| 5 | Markdown + notes | File-backed entries, notify watcher, notes plugin |
-| 6 | Focus, breakdown, triage | Executive-function features, TUI modal flows |
+| 4g | TUI animations | tachyonfx effects, border glow, overlay reveal |
+| 5 | Task Mastery | todo→task rename, weekly planning, daily ordering, recurring scheduler, wellness nudges, task linking, done review (day/week/month/quarter/year) |
+| 6a | Fizzy Kanban Plugin | One-way import with `origin:fizzy` + `external_id:`, webhooks, breakdown of external cards |
+| 6b | Executive Functions | Template breakdown, triage, focus view/layout, two-way Fizzy sync |
 | 7 | Event bus, jobs, hooks | Pub/sub, scheduler, causality, daily-log |
 | 8 | Search + crypto | FTS5, crypto plugin as reference |
 | 9 | Inbound MCP | rmcp Streamable HTTP, verbs as MCP tools |

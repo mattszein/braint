@@ -29,7 +29,7 @@ You speak, type, or click a thought — it lands. Untriaged stuff sits in scratc
 - **Cargo workspace** with crates: `proto`, `core`, `client`, `daemon`, `cli`, `plugin-sdk`, `plugin-hello`
 - **Local IPC**: JSON-RPC 2.0 over UDS (`interprocess`), length-prefixed framing
 - **SQLite storage** (`rusqlite`, WAL mode) with migrations
-- **Verb grammar**: `idea`, `todo`, `note`, `capture` (alias for `idea`), `done`, `cancel`, `block`, `unblock`, `update`, `delete`, `tag`, `untag`, `view`, `retype`
+- **Verb grammar**: `idea`, `task`, `note`, `capture` (alias for `idea`), `done`, `cancel`, `block`, `unblock`, `update`, `delete`, `tag`, `untag`, `view`, `retype`
 - **Principal tags**: `project:`, `type:`, `status:`, `priority:`, `when:`, `due:`, `scope:`, `repeat:`
 - **Free tags** via `#tag`
 - **Voice integration** via Voxtype (Route A — direct; Route B — LLM via MCP)
@@ -43,8 +43,9 @@ You speak, type, or click a thought — it lands. Untriaged stuff sits in scratc
 
 | Phase | Feature |
 |-------|---------|
-| 5 | Markdown file promotion + notes plugin (file-backed entries, `notify` watcher) |
-| 6 | Focus, breakdown, triage (structural plugins / core features) |
+| 5 | Task Mastery — `todo`→`task` rename, weekly planning, daily ordering, recurring scheduler, wellness nudges, task linking, done review (day/week/month/quarter/year) |
+| 6a | Fizzy Kanban Plugin — one-way import with `origin:fizzy` + `external_id:`, webhooks, breakdown of external cards |
+| 6b | Executive Functions — template breakdown, triage modal, focus view/layout, two-way Fizzy sync |
 | 7 | Event bus, jobs, hooks, daily-log plugin |
 | 8 | Search plugin (FTS5) + crypto plugin |
 | 9 | Inbound MCP (`rmcp`, Streamable HTTP) |
@@ -67,7 +68,10 @@ You speak, type, or click a thought — it lands. Untriaged stuff sits in scratc
 - **Rule-based routing first, LLM optional.** The `ai-router` plugin is opt-in; core works offline with zero LLM code.
 - **Confirmation policy:** voice direct-match confirms; CLI/typed does not. Destructive actions always confirm.
 - **Focus is a lens, not a wall.** `scope:always` items (rest reminders, health) always surface regardless of focus.
-- **Breakdown** enforces 3–5 concrete, executable steps. Too many steps → offer promotion to project.
+- **Breakdown** enforces 3–5 concrete, executable steps. Route 1: configurable templates (user-defined patterns). Route 2: LLM via MCP (Phase 9). Too many steps → offer promotion to project.
+- **Task linking:** Any entry can link to any other entry via the `entry_links` table (`from_entry_id`, `to_entry_id`, `link_type`: `relates_to`, `parent_of`, `blocks`). Referential integrity on delete. Shown in detail overlay and focus view.
+- **Origin tagging:** Native entries carry `origin:braint` (implicit). External entries (Fizzy) carry `origin:fizzy` + `external_id:<id>`.
+- **Category-based recurring tasks:** User-defined category tags (e.g., `wellness:`, `habit:`, `routine:`) determine how recurring tasks behave. `wellness:` surfaces during focus with `scope:always`. Categories are tags, not hardcoded.
 - **Notifications:** interrupt (now), ambient (badge/count), digest (batch summary).
 - **Self-logging:** every action is an entry. Analytics is just queries.
 - **Sync:** peer-to-peer, offline-first, Tailscale recommended. No master device.
