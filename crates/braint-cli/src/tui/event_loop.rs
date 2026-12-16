@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::app::App;
 use super::input;
 use super::layout;
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{
     ActivityNotification, EntryChangeNotification, EntryFilter, EntryKind, JsonRpcNotification,
     ListActivityRequest, ListActivityResponse, ListRequest, ListResponse, METHOD_LIST,

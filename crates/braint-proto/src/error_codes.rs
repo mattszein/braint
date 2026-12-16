@@ -6,7 +6,6 @@
 pub const ERR_PARSE: i32 = -32000;
 pub const ERR_STORAGE: i32 = -32001;
 pub const ERR_NOT_FOUND: i32 = -32002;
-pub const ERR_TTL_EXPIRED: i32 = -32003;
 pub const ERR_VALIDATION: i32 = -32004;
 /// Plugin error code range start (Phase 4a).
 pub const ERR_PLUGIN_BASE: i32 = -32010;

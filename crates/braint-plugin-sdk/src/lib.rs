@@ -19,11 +19,11 @@
 //! ```
 
 pub mod error;
-pub mod transport;
 
 use braint_proto::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, METHOD_PLUGIN_VERB, PluginVerbRequest,
     PluginVerbResponse,
+    framing::{read_frame, write_frame},
     plugin::{PluginManifest, VerbManifest},
 };
 use std::collections::HashMap;
@@ -114,7 +114,7 @@ impl Plugin {
         let mut reader = BufReader::new(stdin.lock());
         let mut writer = BufWriter::new(stdout.lock());
 
-        while let Ok(frame) = transport::read_frame(&mut reader) {
+        while let Ok(frame) = read_frame(&mut reader) {
             let request: JsonRpcRequest<serde_json::Value> = match serde_json::from_slice(&frame) {
                 Ok(r) => r,
                 Err(e) => {
@@ -122,8 +122,9 @@ impl Plugin {
                         0,
                         JsonRpcError::new(-32700, format!("parse error: {e}")),
                     );
-                    let _ =
-                        transport::write_frame(&mut writer, &serde_json::to_vec(&resp).unwrap());
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = write_frame(&mut writer, &bytes);
+                    }
                     continue;
                 }
             };
@@ -131,8 +132,10 @@ impl Plugin {
             let id = request.id;
             let resp: JsonRpcResponse<serde_json::Value> = self.dispatch(id, request);
 
-            let bytes = serde_json::to_vec(&resp).unwrap();
-            if transport::write_frame(&mut writer, &bytes).is_err() {
+            let Ok(bytes) = serde_json::to_vec(&resp) else {
+                continue;
+            };
+            if write_frame(&mut writer, &bytes).is_err() {
                 break; // stdout closed
             }
         }

@@ -19,10 +19,8 @@ async fn ingest(handle: &mut common::TestDaemonHandle, text: &str) -> braint_pro
         )
         .await
         .expect("ingest");
-    match resp {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        _ => panic!("expected Committed"),
-    }
+    let IngestResponse::Committed { entry_id, .. } = resp;
+    entry_id
 }
 
 // ── view ─────────────────────────────────────────────────────────────────────
@@ -43,9 +41,7 @@ async fn view_returns_entry() {
         )
         .await
         .expect("view");
-    let IngestResponse::Committed { entry_id, body, .. } = resp else {
-        panic!("expected Committed");
-    };
+    let IngestResponse::Committed { entry_id, body, .. } = resp;
     assert_eq!(entry_id, id);
     assert_eq!(body, "check crdt sync");
 }
@@ -85,9 +81,7 @@ async fn update_replaces_body() {
         )
         .await
         .expect("update");
-    let IngestResponse::Committed { body, .. } = resp else {
-        panic!("expected Committed")
-    };
+    let IngestResponse::Committed { body, .. } = resp;
     assert_eq!(body, "updated body");
 
     // Verify via view.
@@ -102,9 +96,7 @@ async fn update_replaces_body() {
         )
         .await
         .expect("view after update");
-    let IngestResponse::Committed { body: body2, .. } = view_resp else {
-        panic!()
-    };
+    let IngestResponse::Committed { body: body2, .. } = view_resp;
     assert_eq!(body2, "updated body");
 }
 
@@ -124,12 +116,8 @@ async fn update_without_separator_preserves_body() {
         )
         .await
         .expect("update without -- should succeed");
-    match resp {
-        IngestResponse::Committed { body, .. } => {
-            assert_eq!(body, "original body", "body should be unchanged");
-        }
-        _ => panic!("expected Committed"),
-    }
+    let IngestResponse::Committed { body, .. } = resp;
+    assert_eq!(body, "original body", "body should be unchanged");
 }
 
 // ── delete ────────────────────────────────────────────────────────────────────
@@ -153,7 +141,7 @@ async fn delete_removes_entry() {
         )
         .await
         .expect("delete");
-    assert!(matches!(resp, IngestResponse::Committed { .. }));
+    let IngestResponse::Committed { .. } = resp;
 
     // Confirm it's gone from SQLite.
     assert_eq!(common::query_count(&handle.db_path, id), 0);

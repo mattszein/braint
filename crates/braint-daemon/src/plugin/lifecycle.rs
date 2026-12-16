@@ -1,35 +1,17 @@
 //! Plugin lifecycle — spawn, read/write tasks, and manifest fetching.
 
-use braint_proto::{JsonRpcResponse, plugin::PluginManifest};
+use braint_proto::{
+    JsonRpcResponse,
+    framing::{read_frame_async, write_frame_async},
+    plugin::PluginManifest,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{BufReader, BufWriter};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
-
-/// Read a 4-byte big-endian length prefix, then that many bytes.
-async fn read_async_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> std::io::Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    reader.read_exact(&mut len_buf).await?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-/// Write a 4-byte big-endian length prefix, then the data.
-async fn write_async_frame<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    data: &[u8],
-) -> std::io::Result<()> {
-    let len = (data.len() as u32).to_be_bytes();
-    writer.write_all(&len).await?;
-    writer.write_all(data).await?;
-    writer.flush().await?;
-    Ok(())
-}
 
 /// Fetch and validate the plugin manifest by running `binary --manifest`.
 ///
@@ -73,7 +55,7 @@ pub async fn spawn_plugin(
     let mut writer = BufWriter::new(stdin);
     tokio::spawn(async move {
         while let Some(payload) = frame_rx.recv().await {
-            if write_async_frame(&mut writer, &payload).await.is_err() {
+            if write_frame_async(&mut writer, &payload).await.is_err() {
                 break;
             }
         }
@@ -85,7 +67,7 @@ pub async fn spawn_plugin(
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
         loop {
-            match read_async_frame(&mut reader).await {
+            match read_frame_async(&mut reader).await {
                 Ok(frame) => {
                     if let Ok(resp) = serde_json::from_slice::<JsonRpcResponse<Value>>(&frame) {
                         let id = resp.id;

@@ -4,8 +4,6 @@ use uuid::Uuid;
 
 pub const METHOD_INGEST: &str = "ingest";
 pub const METHOD_PLUGIN_VERB: &str = "plugin.verb";
-pub const METHOD_CONFIRM: &str = "confirm";
-pub const METHOD_CANCEL: &str = "cancel";
 pub const METHOD_SUBSCRIBE: &str = "subscribe";
 pub const METHOD_UNSUBSCRIBE: &str = "unsubscribe";
 pub const METHOD_LIST: &str = "list";
@@ -20,22 +18,6 @@ pub const METHOD_LIST_LINKS: &str = "list_links";
 pub struct IngestRequest {
     pub text: String,
     pub source: crate::Source,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
-#[serde(transparent)]
-pub struct PendingId(pub Uuid);
-
-impl PendingId {
-    pub fn generate() -> Self {
-        Self(Uuid::now_v7())
-    }
-}
-
-impl std::fmt::Display for PendingId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -62,29 +44,7 @@ pub enum IngestResponse {
         kind: EntryKind,
         body: String,
     },
-    Pending {
-        pending_id: PendingId,
-        preview: Box<Entry>,
-    },
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConfirmRequest {
-    pub pending_id: PendingId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConfirmResponse {
-    pub entry_id: EntryId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CancelRequest {
-    pub pending_id: PendingId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CancelResponse {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

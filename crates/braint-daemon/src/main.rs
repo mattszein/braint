@@ -6,8 +6,7 @@ use braint_daemon::{
     server::{self, state::DaemonState},
     storage::Storage,
 };
-use interprocess::local_socket::tokio::prelude::*;
-use interprocess::local_socket::{GenericFilePath, ListenerOptions};
+use tokio::net::UnixListener;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -36,9 +35,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = DaemonState::new(storage, clock, device_id, config.clone(), plugins);
 
-    let socket_str = config.socket_path.to_string_lossy().to_string();
-    let name = socket_str.to_fs_name::<GenericFilePath>()?;
-    let listener = ListenerOptions::new().name(name).create_tokio()?;
+    let listener = UnixListener::bind(&config.socket_path)?;
 
     tracing::info!("daemon listening on {:?}", config.socket_path);
 

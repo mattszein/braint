@@ -1,8 +1,8 @@
+use braint_proto::framing::{read_frame_async as read_frame, write_frame_async as write_frame};
 use braint_proto::{
     JsonRpcRequest, JsonRpcResponse, METHOD_SUBSCRIBE, SubscribeRequest, SubscribeResponse,
     SubscriptionId,
 };
-use interprocess::local_socket::tokio::prelude::*;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,15 +24,11 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(path: &str) -> crate::error::Result<Self> {
-        use interprocess::local_socket::GenericFilePath;
-        let name = path
-            .to_fs_name::<GenericFilePath>()
-            .map_err(|e| crate::error::ClientError::DaemonUnreachable(e.to_string()))?;
-        let stream = LocalSocketStream::connect(name)
+        let stream = tokio::net::UnixStream::connect(path)
             .await
             .map_err(|e| crate::error::ClientError::DaemonUnreachable(e.to_string()))?;
 
-        let (read_half, write_half) = stream.split();
+        let (read_half, write_half) = stream.into_split();
 
         let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Vec<u8>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -127,11 +123,8 @@ impl Client {
     }
 }
 
-// Re-export read/write frame from the framing module for use in tasks below.
-use crate::framing::{read_frame, write_frame};
-
-type ReadHalf = interprocess::local_socket::tokio::RecvHalf;
-type WriteHalf = interprocess::local_socket::tokio::SendHalf;
+type ReadHalf = tokio::net::unix::OwnedReadHalf;
+type WriteHalf = tokio::net::unix::OwnedWriteHalf;
 
 async fn reader_task(
     mut read_half: ReadHalf,

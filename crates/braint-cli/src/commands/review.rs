@@ -2,7 +2,7 @@
 
 use crate::error::{CliError, Result};
 use crate::output::OutputMode;
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, PrincipalTag};
 
 fn since_ms(window: &str) -> Result<u64> {

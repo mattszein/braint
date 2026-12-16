@@ -25,13 +25,13 @@ This plan translates the 0.1 codebase audit and the 0.2 `PRODUCT.md` / `ARCHITEC
 
 Goal: Clean the Cargo workspace and remove 0.1 deadweight before writing 0.2 logic.
 
-- [ ] Update root `Cargo.toml` workspace members:
+- [x] Update root `Cargo.toml` workspace members:
   * Keep: `braint-proto`, `braint-core`, `braint-daemon`, `braint-cli`, `braint-plugin-sdk`, `braint-plugin-hello`
   * Rename: `braint-client` → `braint-api`
   * Add: `braint-storage`, `braint-sync` *(and `braint-app` in Phase 6)*
   * Remove `interprocess` dependency; add `axum`, `reqwest`, `tokio-tungstenite`, `rmcp`, `object_store` (as phases need them).
-- [ ] Delete 0.1 voice/pending artifacts: `daemon/src/pending.rs`, `daemon/src/handler/confirm.rs`, `cli/src/commands/confirm.rs`, `cli/src/commands/cancel.rs`, `examples/voxtype-route-a/`.
-- [ ] Consolidate length-prefixed framing into `braint-proto::framing` (remove duplicates in old `braint-client`, `braint-daemon`, and `braint-plugin-sdk`).
+- [x] Delete 0.1 voice/pending artifacts: `daemon/src/pending.rs`, `daemon/src/handler/confirm.rs`, `cli/src/commands/confirm.rs`, `cli/src/commands/cancel.rs`, `examples/voxtype-route-a/`.
+- [x] Consolidate length-prefixed framing into `braint-proto::framing` (remove duplicates in old `braint-client`, `braint-daemon`, and `braint-plugin-sdk`).
 
 ---
 

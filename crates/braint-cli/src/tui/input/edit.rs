@@ -1,7 +1,7 @@
 //! Edit-buffer and tag-input key handling.
 
 use crate::tui::app::App;
-use braint_client::Client;
+use braint_api::Client;
 use braint_core::parse_verb;
 use braint_proto::{IngestRequest, METHOD_INGEST, Source};
 use crossterm::event::{KeyCode, KeyEvent};
@@ -28,7 +28,6 @@ pub async fn handle_edit_buffer(app: &mut App, key: KeyEvent, client: &mut Clien
                         }
                         app.set_status("updated");
                     }
-                    Ok(_) => {}
                     Err(e) => {
                         app.set_status(format!("error: {e}"));
                     }
@@ -91,7 +90,6 @@ pub async fn handle_tag_input(app: &mut App, key: KeyEvent, client: &mut Client)
                                 }
                             }
                         }
-                        Ok(_) => {}
                         Err(e) => {
                             app.set_status(format!("error: {e}"));
                         }
@@ -176,7 +174,6 @@ pub async fn handle_tag_remove(app: &mut App, key: KeyEvent, client: &mut Client
                                 app.tag_remove_items = App::build_tag_remove_items(e);
                             }
                         }
-                        Ok(_) => {}
                         Err(e) => {
                             app.set_status(format!("error: {e}"));
                         }

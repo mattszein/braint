@@ -127,12 +127,11 @@ pub struct TagSet {
     pub free: Vec<String>,
 }
 
-/// Source of the ingest request. Used in Phase 2+ for confirmation policy.
+/// Source of the ingest request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Cli,
-    Voice,
 }
 
 /// The semantic relationship between two linked entries.

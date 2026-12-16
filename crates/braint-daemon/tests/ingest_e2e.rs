@@ -1,6 +1,6 @@
 mod common;
 
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{IngestRequest, IngestResponse, METHOD_INGEST, Source};
 
 #[tokio::test]
@@ -19,10 +19,7 @@ async fn ingest_creates_row_in_sqlite() {
 
     let resp: IngestResponse = client.send(METHOD_INGEST, &req).await.unwrap();
 
-    let entry_id = match resp {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        IngestResponse::Pending { .. } => panic!("expected Committed, got Pending"),
-    };
+    let IngestResponse::Committed { entry_id, .. } = resp;
 
     // Assert row exists in SQLite
     let conn = rusqlite::Connection::open(&handle.db_path).unwrap();

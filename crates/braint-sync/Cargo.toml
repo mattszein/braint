@@ -1,0 +1,13 @@
+[package]
+name = "braint-sync"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+braint-proto = { path = "../braint-proto" }
+braint-core = { path = "../braint-core" }
+braint-storage = { path = "../braint-storage" }
+thiserror = { workspace = true }

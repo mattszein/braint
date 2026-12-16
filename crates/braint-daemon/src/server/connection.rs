@@ -1,16 +1,15 @@
 //! Per-connection handler: reads frames, dispatches methods, writes responses and notifications.
 
 use crate::{handler, server::state::DaemonState, subscription::ConnectionId};
-use braint_client::framing::{read_frame, write_frame};
+use braint_proto::framing::{read_frame_async as read_frame, write_frame_async as write_frame};
 use braint_proto::{
-    CancelRequest, ConfirmRequest, IngestRequest, JsonRpcError, JsonRpcResponse, LinkRequest,
-    ListActivityRequest, ListLinksRequest, ListRequest, METHOD_CANCEL, METHOD_CONFIRM,
-    METHOD_INGEST, METHOD_LINK, METHOD_LIST, METHOD_LIST_ACTIVITY, METHOD_LIST_LINKS,
-    METHOD_SUBSCRIBE, METHOD_UNLINK, METHOD_UNSUBSCRIBE, SubscribeRequest, UnlinkRequest,
-    UnsubscribeRequest,
+    IngestRequest, JsonRpcError, JsonRpcResponse, LinkRequest, ListActivityRequest,
+    ListLinksRequest, ListRequest, METHOD_INGEST, METHOD_LINK, METHOD_LIST, METHOD_LIST_ACTIVITY,
+    METHOD_LIST_LINKS, METHOD_SUBSCRIBE, METHOD_UNLINK, METHOD_UNSUBSCRIBE, SubscribeRequest,
+    UnlinkRequest, UnsubscribeRequest,
 };
-use interprocess::local_socket::tokio::prelude::*;
 use serde_json::Value;
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 /// Drive a single client connection to completion.
@@ -18,12 +17,9 @@ use tokio::sync::mpsc;
 /// Reads length-prefixed JSON-RPC frames, dispatches to the appropriate handler,
 /// and writes responses. Outbound subscription notifications are multiplexed via
 /// an internal channel and written between request/response cycles.
-pub async fn handle_connection(
-    stream: LocalSocketStream,
-    state: DaemonState,
-) -> anyhow::Result<()> {
+pub async fn handle_connection(stream: UnixStream, state: DaemonState) -> anyhow::Result<()> {
     let connection_id = ConnectionId::generate();
-    let (mut reader, mut writer) = stream.split();
+    let (mut reader, mut writer) = stream.into_split();
 
     // Channel for outbound notifications from subscriptions to this connection's writer.
     let (notify_tx, mut notify_rx) = mpsc::channel::<Vec<u8>>(1024);
@@ -101,14 +97,6 @@ async fn dispatch(
         METHOD_INGEST => {
             let req = parse_params!(IngestRequest);
             respond!(handler::ingest::handle(state, req).await)
-        }
-        METHOD_CONFIRM => {
-            let req = parse_params!(ConfirmRequest);
-            respond!(handler::confirm::handle_confirm(state, req).await)
-        }
-        METHOD_CANCEL => {
-            let req = parse_params!(CancelRequest);
-            respond!(handler::confirm::handle_cancel(state, req).await)
         }
         METHOD_SUBSCRIBE => {
             let req = parse_params!(SubscribeRequest);

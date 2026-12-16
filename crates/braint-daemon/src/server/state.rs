@@ -1,7 +1,7 @@
 //! Shared daemon state — cloned cheaply per-connection (all heavy fields are `Arc`).
 
 use crate::{
-    config::DaemonConfig, pending::PendingMap, plugin::PluginManager, storage::Storage,
+    config::DaemonConfig, plugin::PluginManager, storage::Storage,
     subscription::SubscriptionManager,
 };
 use braint_core::Clock;
@@ -20,8 +20,6 @@ pub struct DaemonState {
     pub clock: Arc<Clock>,
     /// Stable identifier for this daemon instance.
     pub device_id: DeviceId,
-    /// Pending voice confirmations awaiting user action.
-    pub pending: Arc<Mutex<PendingMap>>,
     /// Active subscriptions for entry-change notifications.
     pub subs: Arc<SubscriptionManager>,
     /// Runtime configuration (paths, TTLs, limits).
@@ -81,12 +79,10 @@ impl DaemonState {
         config: DaemonConfig,
         plugins: PluginManager,
     ) -> Self {
-        let ttl = config.pending_ttl_secs;
         Self {
             storage: Arc::new(Mutex::new(storage)),
             clock: Arc::new(clock),
             device_id,
-            pending: Arc::new(Mutex::new(PendingMap::new(ttl))),
             subs: Arc::new(SubscriptionManager::new()),
             config: Arc::new(config),
             plugins: Arc::new(plugins),

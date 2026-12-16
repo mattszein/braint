@@ -1,6 +1,6 @@
 mod common;
 
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{
     ActivityNotification, EntryChange, EntryChangeNotification, EntryFilter, EntryKind,
     IngestRequest, IngestResponse, JsonRpcNotification, ListActivityRequest, ListActivityResponse,
@@ -39,10 +39,8 @@ async fn ingest_cli(client: &Client, text: &str) -> braint_proto::EntryId {
         source: Source::Cli,
     };
     let resp: IngestResponse = client.send(METHOD_INGEST, &req).await.unwrap();
-    match resp {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        IngestResponse::Pending { .. } => panic!("expected Committed, got Pending"),
-    }
+    let IngestResponse::Committed { entry_id, .. } = resp;
+    entry_id
 }
 
 // ---------------------------------------------------------------------------

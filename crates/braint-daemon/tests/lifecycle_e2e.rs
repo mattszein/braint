@@ -19,13 +19,8 @@ async fn todo_done_roundtrip() {
         .send(METHOD_INGEST, &create_req)
         .await
         .expect("ingest todo");
-    let entry_id = match create_resp {
-        IngestResponse::Committed { entry_id, kind, .. } => {
-            assert_eq!(kind, EntryKind::Task);
-            entry_id
-        }
-        _ => panic!("expected Committed"),
-    };
+    let IngestResponse::Committed { entry_id, kind, .. } = create_resp;
+    assert_eq!(kind, EntryKind::Task);
 
     // Mark it done.
     let done_req = IngestRequest {
@@ -37,10 +32,7 @@ async fn todo_done_roundtrip() {
         .send(METHOD_INGEST, &done_req)
         .await
         .expect("done");
-    assert!(
-        matches!(done_resp, IngestResponse::Committed { .. }),
-        "expected Committed"
-    );
+    let IngestResponse::Committed { .. } = done_resp;
 
     // Verify status:done in storage.
     let list_req = ListRequest {
@@ -72,10 +64,7 @@ async fn todo_block_then_unblock() {
         .client
         .send(METHOD_INGEST, &create_req)
         .await
-        .expect("ingest")
-    else {
-        panic!("expected Committed")
-    };
+        .expect("ingest");
 
     // Block it.
     let block_resp: IngestResponse = handle
@@ -89,7 +78,7 @@ async fn todo_block_then_unblock() {
         )
         .await
         .expect("block");
-    assert!(matches!(block_resp, IngestResponse::Committed { .. }));
+    let IngestResponse::Committed { .. } = block_resp;
 
     // Verify blocked.
     let list_resp: ListResponse = handle
@@ -156,10 +145,7 @@ async fn lifecycle_on_wrong_kind_returns_error() {
             },
         )
         .await
-        .expect("ingest idea")
-    else {
-        panic!("expected Committed")
-    };
+        .expect("ingest idea");
 
     // Attempt done on an idea — should fail.
     let result = handle
@@ -209,10 +195,7 @@ async fn done_is_idempotent() {
             },
         )
         .await
-        .expect("ingest")
-    else {
-        panic!("expected Committed")
-    };
+        .expect("ingest");
 
     for _ in 0..3 {
         handle
