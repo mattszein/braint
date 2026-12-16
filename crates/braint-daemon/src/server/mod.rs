@@ -1,32 +1,23 @@
-//! Socket server — accepts connections and spawns per-connection tasks.
+//! Axum HTTP/WebSocket server for `braintd`.
 
-pub mod connection;
+pub mod auth;
+pub mod error;
+pub mod routes;
 pub mod state;
 
-use crate::server::state::DaemonState;
-use tokio::net::UnixListener;
+pub use routes::build_router;
+pub use state::DaemonState;
 
-/// Run the daemon server loop: accept connections, spawn tasks, handle Ctrl-C.
-///
-/// Each accepted connection is handled in its own Tokio task so the daemon
-/// can serve multiple clients (CLI + TUI) concurrently.
-pub async fn run(listener: UnixListener, state: DaemonState) -> anyhow::Result<()> {
-    loop {
-        tokio::select! {
-            accept_result = listener.accept() => {
-                let (stream, _addr) = accept_result?;
-                let state = state.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = connection::handle_connection(stream, state).await {
-                        tracing::warn!("connection error: {e}");
-                    }
-                });
-            }
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("shutdown signal received");
-                break;
-            }
-        }
-    }
+use tokio::net::TcpListener;
+
+/// Serve `axum` routes on `listener` until Ctrl-C shutdown signal.
+pub async fn run(listener: TcpListener, state: DaemonState) -> anyhow::Result<()> {
+    let router = build_router(state);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("shutdown signal received");
+        })
+        .await?;
     Ok(())
 }

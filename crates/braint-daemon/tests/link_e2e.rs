@@ -1,176 +1,68 @@
 mod common;
 
 use braint_proto::{
-    EntityId, IngestRequest, IngestResponse, LinkRequest, LinkResponse, LinkType, ListLinksRequest,
-    ListLinksResponse, METHOD_INGEST, METHOD_LINK, METHOD_LIST_LINKS, METHOD_UNLINK, Source,
-    UnlinkRequest, UnlinkResponse,
+    CreateEntryRequest, CreateLinkRequest, EntityId, EntryKind, LinkDirection, LinkType,
 };
 
 #[tokio::test]
-async fn link_and_list_roundtrip() {
-    let mut handle = common::spawn_test_daemon().await;
+async fn link_canonical_and_inverse_directions_roundtrip() {
+    let handle = common::spawn_test_daemon().await;
 
-    // Create two entries.
-    let a: IngestResponse = handle
+    let a = handle
         .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "idea A".to_string(),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("ingest A");
-    let b: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "idea B".to_string(),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("ingest B");
-
-    let IngestResponse::Committed { entry_id: id_a, .. } = a;
-    let IngestResponse::Committed { entry_id: id_b, .. } = b;
-
-    // Link A → B as relates_to.
-    let _link: LinkResponse = handle
-        .client
-        .send(
-            METHOD_LINK,
-            &LinkRequest {
-                from: id_a,
-                to: id_b,
-                link_type: LinkType::RelatesTo,
-            },
-        )
-        .await
-        .expect("link A→B");
-
-    // List links for A.
-    let resp_a: ListLinksResponse = handle
-        .client
-        .send(METHOD_LIST_LINKS, &ListLinksRequest { entry_id: id_a })
-        .await
-        .expect("list links for A");
-    assert_eq!(resp_a.links.len(), 1);
-    assert_eq!(resp_a.links[0].from, EntityId::from(id_a));
-    assert_eq!(resp_a.links[0].to, EntityId::from(id_b));
-    assert_eq!(resp_a.links[0].link_type, LinkType::RelatesTo);
-
-    // List links for B (also appears because query is bidirectional).
-    let resp_b: ListLinksResponse = handle
-        .client
-        .send(METHOD_LIST_LINKS, &ListLinksRequest { entry_id: id_b })
-        .await
-        .expect("list links for B");
-    assert_eq!(resp_b.links.len(), 1, "link also visible from B side");
-}
-
-#[tokio::test]
-async fn unlink_removes_link() {
-    let mut handle = common::spawn_test_daemon().await;
-
-    let a: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "idea X".to_string(),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Task,
+            title: "Parent task".into(),
+            body: String::new(),
+            status: None,
+            tags: vec![],
+        })
         .await
         .unwrap();
-    let b: IngestResponse = handle
+    let b = handle
         .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "idea Y".to_string(),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Task,
+            title: "Child task".into(),
+            body: String::new(),
+            status: None,
+            tags: vec![],
+        })
         .await
         .unwrap();
 
-    let IngestResponse::Committed { entry_id: id_a, .. } = a;
-    let IngestResponse::Committed { entry_id: id_b, .. } = b;
-
-    handle
+    // Create child_of(b -> a), which stores canonical parent_of(a -> b).
+    let link = handle
         .client
-        .send::<LinkRequest, LinkResponse>(
-            METHOD_LINK,
-            &LinkRequest {
-                from: id_a,
-                to: id_b,
-                link_type: LinkType::Blocks,
-            },
-        )
+        .add_link(&CreateLinkRequest {
+            from: EntityId::from(b.id),
+            to: EntityId::from(a.id),
+            direction: LinkDirection::ChildOf,
+        })
         .await
-        .unwrap();
+        .expect("add_link");
+    assert_eq!(link.link_type, LinkType::ParentOf);
+    assert_eq!(link.from, EntityId::from(a.id));
+    assert_eq!(link.to, EntityId::from(b.id));
 
-    let before: ListLinksResponse = handle
+    let links_a = handle.client.list_links(&a.id.to_string()).await.unwrap();
+    assert_eq!(links_a.len(), 1);
+
+    let links_b = handle.client.list_links(&b.id.to_string()).await.unwrap();
+    assert_eq!(links_b.len(), 1);
+
+    // Unlink via canonical direction.
+    let unlinked = handle
         .client
-        .send(METHOD_LIST_LINKS, &ListLinksRequest { entry_id: id_a })
+        .remove_link(&CreateLinkRequest {
+            from: EntityId::from(a.id),
+            to: EntityId::from(b.id),
+            direction: LinkDirection::ParentOf,
+        })
         .await
-        .unwrap();
-    assert_eq!(before.links.len(), 1);
+        .expect("remove_link");
+    assert!(unlinked.removed);
 
-    let _: UnlinkResponse = handle
-        .client
-        .send(
-            METHOD_UNLINK,
-            &UnlinkRequest {
-                from: id_a,
-                to: id_b,
-                link_type: LinkType::Blocks,
-            },
-        )
-        .await
-        .unwrap();
-
-    let after: ListLinksResponse = handle
-        .client
-        .send(METHOD_LIST_LINKS, &ListLinksRequest { entry_id: id_a })
-        .await
-        .unwrap();
-    assert_eq!(after.links.len(), 0, "link removed after unlink");
-}
-
-#[tokio::test]
-async fn link_unknown_entry_returns_error() {
-    let mut handle = common::spawn_test_daemon().await;
-
-    let a: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "idea Z".to_string(),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .unwrap();
-    let IngestResponse::Committed { entry_id: id_a, .. } = a;
-    let fake_id = braint_proto::EntryId(uuid::Uuid::now_v7());
-
-    let result = handle
-        .client
-        .send::<LinkRequest, LinkResponse>(
-            METHOD_LINK,
-            &LinkRequest {
-                from: id_a,
-                to: fake_id,
-                link_type: LinkType::RelatesTo,
-            },
-        )
-        .await;
-
-    assert!(result.is_err(), "linking to unknown entry should fail");
+    let after = handle.client.list_links(&a.id.to_string()).await.unwrap();
+    assert!(after.is_empty());
 }

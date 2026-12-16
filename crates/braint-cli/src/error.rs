@@ -1,11 +1,29 @@
 use thiserror::Error;
 
-// NOTE(debt-3): Minimal for Phase 1. Phase 2 will distinguish daemon unreachable
-// from daemon returned an error, and surface structured error codes.
+/// Structured CLI errors.
 #[derive(Error, Debug)]
 pub enum CliError {
+    /// HTTP/WebSocket error from `braint-api`.
+    #[error("{0}")]
+    Api(#[from] braint_api::ApiError),
+
+    /// Core domain/parsing error.
+    #[error("{0}")]
+    Core(#[from] braint_core::CoreError),
+
+    /// Invalid CLI flag, argument, or focus name.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    /// Daemon / TUI runtime error.
     #[error("daemon error: {0}")]
     Daemon(String),
+
+    /// External `$EDITOR` failed.
+    #[error("editor error: {0}")]
+    Editor(String),
+
+    /// Local filesystem / stdio I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

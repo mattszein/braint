@@ -1,12 +1,11 @@
-use braint_core::HlcClock;
 use braint_daemon::{
     config::{DaemonConfig, load_or_create_device_id},
     plugin::PluginManager,
     scheduler,
     server::{self, state::DaemonState},
-    storage::Storage,
 };
-use tokio::net::UnixListener;
+use braint_storage::StorageHandle;
+use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -15,15 +14,11 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::from_default_env())
         .init();
 
-    let config = DaemonConfig::from_env();
-
+    let config = DaemonConfig::from_env_and_file()?;
     std::fs::create_dir_all(&config.data_dir)?;
-    // Remove stale socket from a previous run.
-    let _ = std::fs::remove_file(&config.socket_path);
 
     let device_id = load_or_create_device_id(&config.device_id_path)?;
-    let storage = Storage::open(&config.db_path)?;
-    let clock = HlcClock::new(device_id);
+    let storage = StorageHandle::open(&config.db_path, device_id)?;
 
     // Load plugins from configured directories.
     let plugins = PluginManager::load(&config.plugin_dirs)
@@ -33,14 +28,15 @@ async fn main() -> anyhow::Result<()> {
             PluginManager::empty()
         });
 
-    let state = DaemonState::new(storage, clock, device_id, config.clone(), plugins);
+    let state = DaemonState::new(storage, device_id, config.clone(), plugins);
 
-    let listener = UnixListener::bind(&config.socket_path)?;
-
-    tracing::info!("daemon listening on {:?}", config.socket_path);
+    let listener = TcpListener::bind(config.bind).await?;
+    tracing::info!("daemon listening on http://{}", listener.local_addr()?);
 
     // Spawn the recurring task scheduler in the background.
     tokio::spawn(scheduler::run(state.clone()));
 
-    server::run(listener, state).await
+    let res = server::run(listener, state.clone()).await;
+    state.plugins.shutdown().await;
+    res
 }

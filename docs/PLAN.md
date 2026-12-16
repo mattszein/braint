@@ -70,19 +70,19 @@ Goal: Solid, 100%-tested foundation reusable by both host daemons and mobile.
 Goal: Daily-usable daemon + fast terminal workflow over HTTP/WS.
 
 ### `braint-daemon`
-- [ ] Replace `interprocess` UDS server with `axum` router (`/api/v1/entries`, `/api/v1/ingest`, `/api/v1/search`, `/api/v1/activity`, `/api/v1/events` WebSocket).
-- [ ] Add optional bearer-token middleware for non-loopback binds (Tailscale/LAN).
-- [ ] Refactor recurring scheduler: run on startup + 5-min interval, use user-configured timezone, deterministic UUIDv5 spawn IDs (`template_id + date`), `braint-core::recurrence`, commit once atomically (fixing the 0.1 double activity log).
-- [ ] Port E2E tests (`ingest`, `crud`, `lifecycle`, `link`, `review`, `subscribe`) against ephemeral localhost `axum` test server.
+- [x] Replace `interprocess` UDS server with `axum` router (`/api/v1/entries`, `/api/v1/ingest`, `/api/v1/search`, `/api/v1/activity`, `/api/v1/events` WebSocket).
+- [x] Add optional bearer-token middleware for non-loopback binds (Tailscale/LAN).
+- [x] Refactor recurring scheduler: run on startup + 5-min interval, use user-configured timezone, deterministic UUIDv5 spawn IDs (`template_id + date`), `braint-core::recurrence`, commit once atomically (fixing the 0.1 double activity log).
+- [x] Port E2E tests (`ingest`, `crud`, `lifecycle`, `link`, `review`, `subscribe`) against ephemeral localhost `axum` test server.
 
 ### `braint-api`
-- [ ] Replace old UDS `braint-client` with typed async HTTP (`reqwest`) + WebSocket (`tokio-tungstenite`) `braint-api` crate with automatic reconnect.
+- [x] Replace old UDS `braint-client` with typed async HTTP (`reqwest`) + WebSocket (`tokio-tungstenite`) `braint-api` crate with automatic reconnect.
 
 ### `braint-cli` (One-Shot CLI)
-- [ ] Simplify `args.rs` from 20 subcommands to the clean command set (`idea`, `task`, `note`, `done`, `cancel`, `status`, `edit`, `tag`, `rm`, `link`, `unlink`, `ls`, `find`, `show`, `focus`, `doc`, `sync`).
-- [ ] Support short ID prefixes on all `<id>` arguments.
-- [ ] Add `$EDITOR` fallback when running `braint note` or `braint edit <id>` without inline text.
-- [ ] Keep `--json` NDJSON output and add shell completion generation (`clap_complete`).
+- [x] Simplify `args.rs` from 20 subcommands to the clean command set (`idea`, `task`, `note`, `done`, `cancel`, `status`, `edit`, `tag`, `rm`, `link`, `unlink`, `ls`, `find`, `show`, `focus`, `doc`, `sync`).
+- [x] Support short ID prefixes on all `<id>` arguments.
+- [x] Add `$EDITOR` fallback when running `braint note` or `braint edit <id>` without inline text.
+- [x] Keep `--json` NDJSON output and add shell completion generation (`clap_complete`).
 
 ---
 

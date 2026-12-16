@@ -1,168 +1,242 @@
 use clap::{Parser, Subcommand};
+use clap_complete::Shell;
 
-#[derive(Parser)]
-#[command(name = "braint", about = "Personal daemon CLI")]
+#[derive(Parser, Debug)]
+#[command(name = "braint", version, about = "Personal brain CLI & TUI")]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Option<Command>,
 
-    /// Output as NDJSON
+    /// Output as NDJSON (one JSON object per line)
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Override the Unix socket path
-    #[arg(long, global = true)]
-    pub socket: Option<String>,
+    /// Override the braintd HTTP base URL
+    #[arg(long, global = true, env = "BRAINT_URL")]
+    pub url: Option<String>,
+
+    /// Override the bearer auth token
+    #[arg(long, global = true, env = "BRAINT_AUTH_TOKEN")]
+    pub token: Option<String>,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Ingest raw text as an idea (default verb)
-    Ingest {
-        /// The text to ingest
-        text: String,
-    },
-    /// Capture an idea
+    /// Capture an idea (default scratch kind)
     Idea {
-        /// The text to ingest
-        text: String,
+        /// Idea text and optional inline tags
+        #[arg(trailing_var_arg = true, required = true)]
+        text: Vec<String>,
     },
-    /// Create a task
-    Todo {
-        /// The text to ingest
-        text: String,
+    /// Create a task (alias: todo)
+    #[command(visible_alias = "todo")]
+    Task {
+        /// Task text and optional inline tags (when:today, project:x, repeat:daily, #tag)
+        #[arg(trailing_var_arg = true, required = true)]
+        text: Vec<String>,
     },
-    /// Create a note
+    /// Create a note (opens $EDITOR if no inline text is given)
     Note {
-        /// The text to ingest
-        text: String,
+        /// Note text and optional inline tags
+        #[arg(trailing_var_arg = true)]
+        text: Vec<String>,
     },
-    /// Capture text (alias for idea)
-    Capture {
-        /// The text to ingest
-        text: String,
-    },
-    /// Mark a todo as done
+    /// Mark a task as done
     Done {
-        /// The entry UUID
-        entry_id: String,
+        /// Entry UUID or unique hex prefix
+        id: String,
     },
-    /// Block a todo (mark as blocked)
-    Block {
-        /// The entry UUID
-        entry_id: String,
+    /// Mark a task as cancelled
+    Cancel {
+        /// Entry UUID or unique hex prefix
+        id: String,
     },
-    /// Unblock a todo
-    Unblock {
-        /// The entry UUID
-        entry_id: String,
+    /// Set task status (open, doing, blocked, done, cancelled)
+    Status {
+        /// Entry UUID or unique hex prefix
+        id: String,
+        /// Target status
+        state: String,
     },
-    /// View an entry's details
-    View {
-        /// The entry UUID
-        entry_id: String,
-    },
-    /// Update an entry's body text
-    Update {
-        /// The entry UUID
-        entry_id: String,
-        /// New body text
-        body: String,
-    },
-    /// Delete an entry permanently
-    Delete {
-        /// The entry UUID
-        entry_id: String,
-    },
-    /// Add tags to an entry (e.g. status:done #foo priority:high)
-    Tag {
-        /// The entry UUID
-        entry_id: String,
-        /// Tags to add (e.g. status:done #foo)
-        #[arg(required = true)]
-        tags: Vec<String>,
-    },
-    /// Remove tags from an entry (e.g. status:done #foo)
-    Untag {
-        /// The entry UUID
-        entry_id: String,
-        /// Tags to remove (e.g. status:done #foo)
-        #[arg(required = true)]
-        tags: Vec<String>,
-    },
-    /// Change the kind of an entry (idea, todo, note, capture)
-    Retype {
-        /// The entry UUID
-        entry_id: String,
-        /// New kind: idea, todo, note, or capture
-        kind: String,
-    },
-    /// Task management subcommands
-    Tasks {
-        #[command(subcommand)]
-        sub: TasksSubcommand,
-    },
-    /// Link two entries together
-    Link {
-        /// Source entry UUID
-        from_id: String,
-        /// Target entry UUID
-        to_id: String,
-        /// Relationship type (relates-to, parent-of, child-of, blocks, blocked-by)
-        #[arg(long, default_value = "relates-to")]
-        r#type: String,
-    },
-    /// Remove a link between two entries
-    Unlink {
-        /// Source entry UUID
-        from_id: String,
-        /// Target entry UUID
-        to_id: String,
-        /// Relationship type (relates-to, parent-of, child-of, blocks, blocked-by)
+    /// Edit an entry (opens $EDITOR when no inline text or --kind is supplied)
+    Edit {
+        /// Entry UUID or unique hex prefix
+        id: String,
+        /// Re-type entry kind (idea, task, note)
         #[arg(long)]
-        r#type: String,
+        kind: Option<String>,
+        /// New title text (use `--` separator or plain text)
+        #[arg(trailing_var_arg = true)]
+        text: Vec<String>,
     },
-    /// List links for an entry
-    Links {
-        /// The entry UUID
-        entry_id: String,
+    /// Add or remove tags on an entry (+tag, -tag, or bare tag)
+    Tag {
+        /// Entry UUID or unique hex prefix
+        id: String,
+        /// Tags to add or remove (+tag / -tag)
+        #[arg(required = true)]
+        tags: Vec<String>,
     },
-    /// Review done tasks filtered by time window
-    Review {
-        /// Time window: day, week, month, quarter, year
-        #[arg(long, default_value = "week")]
-        since: String,
+    /// Soft-delete an entry
+    Rm {
+        /// Entry UUID or unique hex prefix
+        id: String,
     },
-    /// Recurring task management subcommands
-    Recurring {
-        #[command(subcommand)]
-        sub: RecurringSubcommand,
+    /// Create a directional link between two entries
+    Link {
+        /// Source entry UUID or prefix
+        from: String,
+        /// Target entry UUID or prefix
+        to: String,
+        /// Relationship direction (relates_to, parent_of, child_of, blocks, blocked_by)
+        #[arg(default_value = "relates_to")]
+        direction: String,
     },
-}
-
-#[derive(Subcommand)]
-pub enum TasksSubcommand {
-    /// List tasks with optional filters
-    List {
-        /// Filter by project
+    /// Remove a directional link between two entries
+    Unlink {
+        /// Source entry UUID or prefix
+        from: String,
+        /// Target entry UUID or prefix
+        to: String,
+        /// Relationship direction (relates_to, parent_of, child_of, blocks, blocked_by)
+        #[arg(default_value = "relates_to")]
+        direction: String,
+    },
+    /// List entries (defaults to active focus project unless --all or --scratch is set)
+    Ls {
+        /// Filter by kind (idea, task, note)
+        #[arg(long)]
+        kind: Option<String>,
+        /// Filter by project name
         #[arg(long)]
         project: Option<String>,
-        /// Filter by status (open, done, cancelled, blocked)
+        /// Filter by task status (open, doing, blocked, done, cancelled)
         #[arg(long)]
         status: Option<String>,
-        /// Show only tasks tagged when:today
+        /// Filter by tag (repeatable)
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Filter entries tagged when:today
         #[arg(long)]
         today: bool,
+        /// List untriaged entries without any project: tag
+        #[arg(long)]
+        scratch: bool,
+        /// Ignore active focus project filter
+        #[arg(long)]
+        all: bool,
+        /// Maximum entries to return
+        #[arg(long)]
+        limit: Option<usize>,
     },
-    /// Cancel a task (lifecycle mutation)
-    Cancel {
-        /// The entry UUID
-        entry_id: String,
+    /// Full-text search across entries & documents
+    Find {
+        /// Search query terms
+        #[arg(trailing_var_arg = true, required = true)]
+        query: Vec<String>,
+        /// Filter by kind (idea, task, note)
+        #[arg(long)]
+        kind: Option<String>,
+        /// Filter by project name
+        #[arg(long)]
+        project: Option<String>,
+        /// Maximum results to return
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Show full details & links for an entry
+    Show {
+        /// Entry UUID or unique hex prefix
+        id: String,
+    },
+    /// Get, set, or clear the focused project context
+    Focus {
+        /// Project name to focus on (omit to print current focus)
+        project: Option<String>,
+        /// Clear active project focus
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Manage linked documents (Phase 3)
+    Doc {
+        #[command(subcommand)]
+        sub: DocSubcommand,
+    },
+    /// Sync with peers (Phase 5)
+    Sync {
+        #[command(subcommand)]
+        sub: SyncSubcommand,
+    },
+    /// Generate shell completion scripts
+    Completions {
+        /// Target shell (bash, zsh, fish, powershell, elvish)
+        shell: Shell,
     },
 }
 
-#[derive(Subcommand)]
-pub enum RecurringSubcommand {
-    /// List recurring task templates with last spawn date
-    List,
+#[derive(Subcommand, Debug)]
+pub enum DocSubcommand {
+    /// Save a document into a Document Provider
+    Save { target: Vec<String> },
+    /// Read a document reference or content
+    Get { id: String },
+    /// List document references
+    Ls,
+    /// Link a document reference to an entry
+    Link { doc_id: String, entry_id: String },
+    /// Remove a document reference
+    Rm { id: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SyncSubcommand {
+    /// Show configured peers and sync watermarks
+    Status,
+    /// Trigger immediate sync exchange with peers
+    Now,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_core_v02_commands() {
+        let c = Cli::try_parse_from(["braint", "task", "when:today", "ship phase 2"]).unwrap();
+        assert!(matches!(c.cmd, Some(Command::Task { .. })));
+
+        let alias = Cli::try_parse_from(["braint", "todo", "legacy alias"]).unwrap();
+        assert!(matches!(alias.cmd, Some(Command::Task { .. })));
+
+        let rm = Cli::try_parse_from(["braint", "rm", "a1b2c3"]).unwrap();
+        assert!(matches!(rm.cmd, Some(Command::Rm { id }) if id == "a1b2c3"));
+
+        let link = Cli::try_parse_from(["braint", "link", "aa11", "bb22", "blocks"]).unwrap();
+        assert!(matches!(
+            link.cmd,
+            Some(Command::Link { from, to, direction })
+            if from == "aa11" && to == "bb22" && direction == "blocks"
+        ));
+
+        let ls = Cli::try_parse_from(["braint", "--json", "ls", "--today", "--project", "core"])
+            .unwrap();
+        assert!(ls.json);
+        assert!(matches!(
+            ls.cmd,
+            Some(Command::Ls {
+                today: true,
+                project: Some(_),
+                ..
+            })
+        ));
+
+        let note_empty = Cli::try_parse_from(["braint", "note"]).unwrap();
+        assert!(matches!(note_empty.cmd, Some(Command::Note { text }) if text.is_empty()));
+
+        let comp = Cli::try_parse_from(["braint", "completions", "bash"]).unwrap();
+        assert!(matches!(
+            comp.cmd,
+            Some(Command::Completions { shell: Shell::Bash })
+        ));
+    }
 }

@@ -1,68 +1,35 @@
-//! Event loop: terminal pump + subscription wiring. No key logic lives here.
+//! Event loop: terminal pump + WebSocket event wiring. No key logic lives here.
 
 use std::time::Duration;
 
 use super::app::App;
 use super::input;
 use super::layout;
-use braint_api::Client;
-use braint_proto::{
-    ActivityNotification, EntryChangeNotification, EntryFilter, EntryKind, JsonRpcNotification,
-    ListActivityRequest, ListActivityResponse, ListRequest, ListResponse, METHOD_LIST,
-    METHOD_LIST_ACTIVITY, METHOD_NOTIFY_ACTIVITY, SubscribeRequest, SubscriptionTopic,
-};
+use braint_api::BraintClient;
+use braint_proto::{Entry, EntryChange, EntryKind, Hlc, ListActivityQuery, SearchQuery, WsEvent};
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use ratatui::{Terminal, backend::Backend};
 
 pub async fn run<B: Backend>(
     terminal: &mut Terminal<B>,
-    mut client: Client,
+    mut client: BraintClient,
 ) -> crate::error::Result<()> {
     let mut app = App::new();
 
-    // Subscription 1: all entries — feeds scratch panel.
-    let (_sub_id, mut events_rx) = client
-        .subscribe(&SubscribeRequest {
-            topic: SubscriptionTopic::Scratch,
-            filter: EntryFilter::default(),
-        })
-        .await
-        .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
-
-    // Subscription 2: tasks only — feeds task cache + week panel.
-    let (_tasks_sub_id, mut tasks_rx) = client
-        .subscribe(&SubscribeRequest {
-            topic: SubscriptionTopic::Scratch,
-            filter: EntryFilter {
-                kind: Some(EntryKind::Task),
-                ..Default::default()
-            },
-        })
-        .await
-        .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
-
-    // Subscription 3: activity log.
-    let (_activity_sub_id, mut activity_rx) = client
-        .subscribe(&SubscribeRequest {
-            topic: SubscriptionTopic::RecentActivity,
-            filter: EntryFilter::default(),
-        })
-        .await
+    let mut ws_rx = client
+        .subscribe_events()
         .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
     // Initial snapshot: all entries for scratch panel.
-    if let Ok(resp) = client
-        .send::<ListRequest, ListResponse>(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter::default(),
-                limit: Some(200),
-            },
-        )
+    if let Ok(entries) = client
+        .list_entries(&SearchQuery {
+            limit: Some(200),
+            ..Default::default()
+        })
         .await
     {
-        for entry in resp.entries.into_iter().rev() {
+        for entry in entries.into_iter().rev() {
             app.scratch.push(entry);
         }
         if !app.scratch.entries.is_empty() {
@@ -71,35 +38,30 @@ pub async fn run<B: Backend>(
     }
 
     // Initial snapshot: last 100 activity rows.
-    if let Ok(resp) = client
-        .send::<ListActivityRequest, ListActivityResponse>(
-            METHOD_LIST_ACTIVITY,
-            &ListActivityRequest { limit: Some(100) },
-        )
+    if let Ok(rows) = client
+        .list_activity(&ListActivityQuery {
+            limit: Some(100),
+            before_seq: None,
+        })
         .await
     {
-        for row in resp.rows.into_iter().rev() {
-            app.activity.push_notification(&row, false);
+        for row in rows {
+            app.activity.push_record(&row, false);
         }
     }
 
     // Initial snapshot: all tasks for task cache + week panel + pool.
-    if let Ok(resp) = client
-        .send::<ListRequest, ListResponse>(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    ..Default::default()
-                },
-                limit: Some(200),
-            },
-        )
+    if let Ok(entries) = client
+        .list_entries(&SearchQuery {
+            kind: Some(EntryKind::Task),
+            limit: Some(200),
+            ..Default::default()
+        })
         .await
     {
-        app.pool.load(&resp.entries);
-        app.week.load(resp.entries.clone());
-        for entry in resp.entries.into_iter().rev() {
+        app.pool.load(&entries);
+        app.week.load(entries.clone());
+        for entry in entries.into_iter().rev() {
             app.tasks.entries.insert(0, entry);
         }
     }
@@ -126,26 +88,8 @@ pub async fn run<B: Backend>(
                 }
                 terminal.draw(|f| layout::render(&mut app, f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
-            Some(bytes) = events_rx.recv() => {
-                if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<EntryChangeNotification>>(&bytes) {
-                    app.scratch.on_change(notif.params.change, notif.params.entry.clone());
-                }
-                terminal.draw(|f| layout::render(&mut app, f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
-            }
-            Some(bytes) = tasks_rx.recv() => {
-                if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<EntryChangeNotification>>(&bytes) {
-                    app.pool.on_change(notif.params.change, notif.params.entry.clone());
-                    app.tasks.on_change(notif.params.change, notif.params.entry.clone());
-                    app.week.on_change(notif.params.change, notif.params.entry);
-                }
-                terminal.draw(|f| layout::render(&mut app, f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
-            }
-            Some(bytes) = activity_rx.recv() => {
-                if let Ok(notif) = serde_json::from_slice::<JsonRpcNotification<ActivityNotification>>(&bytes)
-                    && notif.method == METHOD_NOTIFY_ACTIVITY
-                {
-                    app.activity.push_notification(&notif.params, true);
-                }
+            Some(ws_event) = ws_rx.recv() => {
+                apply_ws_event(&mut app, ws_event);
                 terminal.draw(|f| layout::render(&mut app, f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
             _ = tick.tick() => {
@@ -159,4 +103,50 @@ pub async fn run<B: Backend>(
     }
 
     Ok(())
+}
+
+fn apply_ws_event(app: &mut App, event: WsEvent) {
+    match event {
+        WsEvent::EntryCreated { entry } => {
+            app.scratch.on_change(EntryChange::Created, entry.clone());
+            if entry.kind == EntryKind::Task {
+                app.pool.on_change(EntryChange::Created, entry.clone());
+                app.tasks.on_change(EntryChange::Created, entry.clone());
+                app.week.on_change(EntryChange::Created, entry);
+            }
+        }
+        WsEvent::EntryUpdated { entry } => {
+            app.scratch.on_change(EntryChange::Updated, entry.clone());
+            if entry.kind == EntryKind::Task {
+                app.pool.on_change(EntryChange::Updated, entry.clone());
+                app.tasks.on_change(EntryChange::Updated, entry.clone());
+                app.week.on_change(EntryChange::Updated, entry);
+            } else {
+                app.pool.on_change(EntryChange::Deleted, entry.clone());
+                app.tasks.on_change(EntryChange::Deleted, entry.clone());
+                app.week.on_change(EntryChange::Deleted, entry);
+            }
+        }
+        WsEvent::EntryDeleted { id, .. } => {
+            let stub = Entry {
+                id,
+                kind: EntryKind::Idea,
+                title: String::new(),
+                body: String::new(),
+                status: None,
+                created_hlc: Hlc::default(),
+                updated_hlc: Hlc::default(),
+                deleted_at: None,
+                tags: Vec::new(),
+            };
+            app.scratch.on_change(EntryChange::Deleted, stub.clone());
+            app.pool.on_change(EntryChange::Deleted, stub.clone());
+            app.tasks.on_change(EntryChange::Deleted, stub.clone());
+            app.week.on_change(EntryChange::Deleted, stub);
+        }
+        WsEvent::Activity { record } => {
+            app.activity.push_record(&record, true);
+        }
+        _ => {}
+    }
 }

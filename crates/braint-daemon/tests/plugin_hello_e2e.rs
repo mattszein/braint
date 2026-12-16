@@ -1,18 +1,16 @@
-//! End-to-end test for the `hello` plugin.
+//! End-to-end test for the `hello` plugin over HTTP `/api/v1/ingest`.
 
 mod common;
 
-use braint_proto::{EntryKind, IngestRequest, IngestResponse, METHOD_INGEST, Source};
+use braint_proto::{EntryKind, IngestOutcome, IngestTextRequest};
 use std::path::PathBuf;
 
-/// Create a temporary directory containing only the hello plugin binary (symlinked).
-/// This avoids scanning the full `target/debug/` directory which contains many non-plugin binaries.
+/// Create a temporary directory containing only the hello plugin binary.
 fn make_plugin_dir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let src = common::hello_plugin_path();
     let dst = dir.path().join("braint-plugin-hello");
     std::fs::copy(&src, &dst).expect("failed to copy hello plugin binary");
-    // Ensure the copy is executable.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -24,37 +22,43 @@ fn make_plugin_dir() -> (tempfile::TempDir, PathBuf) {
     (dir, plugin_dir)
 }
 
-/// The hello plugin should handle the `hello` verb and commit a Capture entry.
 #[tokio::test]
 async fn hello_plugin_routes_and_responds() {
     let (_dir, plugin_dir) = make_plugin_dir();
     let handle = common::spawn_test_daemon_with_plugins(vec![plugin_dir]).await;
 
-    let req = IngestRequest {
-        text: "hello world".to_string(),
-        source: Source::Cli,
+    let outcome = handle
+        .client
+        .ingest(&IngestTextRequest {
+            text: "hello world".to_string(),
+            focus_project: None,
+        })
+        .await
+        .unwrap();
+
+    let IngestOutcome::Entry { entry } = outcome else {
+        panic!("expected Entry outcome");
     };
-
-    let resp: IngestResponse = handle.client.send(METHOD_INGEST, &req).await.unwrap();
-
-    let IngestResponse::Committed { kind, title, .. } = resp;
-    assert_eq!(kind, EntryKind::Idea);
-    assert_eq!(title, "hello world");
+    assert_eq!(entry.kind, EntryKind::Idea);
+    assert_eq!(entry.title, "hello world");
 }
 
-/// A bare `hello` (no argument) should produce `body = "hello"`.
 #[tokio::test]
 async fn hello_plugin_empty_body() {
     let (_dir, plugin_dir) = make_plugin_dir();
     let handle = common::spawn_test_daemon_with_plugins(vec![plugin_dir]).await;
 
-    let req = IngestRequest {
-        text: "hello".to_string(),
-        source: Source::Cli,
+    let outcome = handle
+        .client
+        .ingest(&IngestTextRequest {
+            text: "hello".to_string(),
+            focus_project: None,
+        })
+        .await
+        .unwrap();
+
+    let IngestOutcome::Entry { entry } = outcome else {
+        panic!("expected Entry outcome");
     };
-
-    let resp: IngestResponse = handle.client.send(METHOD_INGEST, &req).await.unwrap();
-
-    let IngestResponse::Committed { title, .. } = resp;
-    assert_eq!(title, "hello");
+    assert_eq!(entry.title, "hello");
 }
