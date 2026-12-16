@@ -4,22 +4,18 @@ use crate::error::{CliError, Result};
 use crate::output::OutputMode;
 use braint_api::Client;
 use braint_proto::{
-    EntryId, LinkRequest, LinkType, ListLinksRequest, ListLinksResponse, METHOD_LINK,
+    EntryId, LinkDirection, LinkRequest, ListLinksRequest, ListLinksResponse, METHOD_LINK,
     METHOD_LIST_LINKS, METHOD_UNLINK, UnlinkRequest,
 };
+use std::str::FromStr;
 use uuid::Uuid;
 
-fn parse_link_type(s: &str) -> Result<LinkType> {
-    match s {
-        "relates-to" | "relates_to" => Ok(LinkType::RelatesTo),
-        "parent-of" | "parent_of" => Ok(LinkType::ParentOf),
-        "child-of" | "child_of" => Ok(LinkType::ChildOf),
-        "blocks" => Ok(LinkType::Blocks),
-        "blocked-by" | "blocked_by" => Ok(LinkType::BlockedBy),
-        _ => Err(CliError::Daemon(format!(
+fn parse_link_direction(s: &str) -> Result<LinkDirection> {
+    LinkDirection::from_str(s).map_err(|_| {
+        CliError::Daemon(format!(
             "unknown link type: '{s}' (valid: relates-to parent-of child-of blocks blocked-by)"
-        ))),
-    }
+        ))
+    })
 }
 
 fn parse_id(s: &str) -> Result<EntryId> {
@@ -36,7 +32,9 @@ pub async fn link(
 ) -> Result<()> {
     let from = parse_id(from_id)?;
     let to = parse_id(to_id)?;
-    let link_type = parse_link_type(link_type_str)?;
+    let dir = parse_link_direction(link_type_str)?;
+    let (link_type, swap) = dir.to_canonical();
+    let (req_from, req_to) = if swap { (to, from) } else { (from, to) };
 
     let client = Client::connect(socket)
         .await
@@ -45,8 +43,8 @@ pub async fn link(
         .send(
             METHOD_LINK,
             &LinkRequest {
-                from,
-                to,
+                from: req_from,
+                to: req_to,
                 link_type,
             },
         )
@@ -54,7 +52,7 @@ pub async fn link(
         .map_err(|e| CliError::Daemon(e.to_string()))?;
 
     let _ = mode;
-    println!("linked {from_id} → {to_id} [{link_type}]");
+    println!("linked {from_id} → {to_id} [{dir}]");
     Ok(())
 }
 
@@ -67,7 +65,9 @@ pub async fn unlink(
 ) -> Result<()> {
     let from = parse_id(from_id)?;
     let to = parse_id(to_id)?;
-    let link_type = parse_link_type(link_type_str)?;
+    let dir = parse_link_direction(link_type_str)?;
+    let (link_type, swap) = dir.to_canonical();
+    let (req_from, req_to) = if swap { (to, from) } else { (from, to) };
 
     let client = Client::connect(socket)
         .await
@@ -76,8 +76,8 @@ pub async fn unlink(
         .send(
             METHOD_UNLINK,
             &UnlinkRequest {
-                from,
-                to,
+                from: req_from,
+                to: req_to,
                 link_type,
             },
         )
@@ -85,7 +85,7 @@ pub async fn unlink(
         .map_err(|e| CliError::Daemon(e.to_string()))?;
 
     let _ = mode;
-    println!("unlinked {from_id} ↛ {to_id} [{link_type}]");
+    println!("unlinked {from_id} ↛ {to_id} [{dir}]");
     Ok(())
 }
 

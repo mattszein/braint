@@ -120,8 +120,8 @@ impl Storage {
             EntryChange::Updated => "updated",
             EntryChange::Deleted => "deleted",
         };
-        let body_preview: String = entry.body.chars().take(80).collect();
-        let project = entry.project.as_ref().map(|p| p.0.clone());
+        let body_preview: String = entry.title.chars().take(80).collect();
+        let project = entry.first_project().map(str::to_string);
         self.conn.execute(
             "INSERT INTO activity (ts_ms, change, entry_id, kind, body_preview, project)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -195,7 +195,7 @@ impl Storage {
         Ok(result)
     }
 
-    /// List recurring task templates (Tasks with a `recurring:*` principal tag).
+    /// List recurring task templates (Tasks with a `repeat:*` or `recurring:*` tag).
     pub fn list_recurring_templates(&self) -> crate::error::Result<Vec<Entry>> {
         let all = self.list(None)?;
         Ok(all
@@ -203,9 +203,8 @@ impl Storage {
             .filter(|e| {
                 e.kind == EntryKind::Task
                     && e.tags
-                        .principal
                         .iter()
-                        .any(|t| matches!(t, braint_proto::PrincipalTag::Recurring(_)))
+                        .any(|t| t.starts_with("repeat:") || t.starts_with("recurring:"))
             })
             .collect())
     }
@@ -279,25 +278,20 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braint_proto::{DeviceId, Entry, EntryChange, EntryId, EntryKind, HybridLogicalClock};
+    use braint_proto::{Entry, EntryChange, EntryId, EntryKind, Hlc};
 
     fn test_entry() -> Entry {
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
+        let hlc = Hlc::pack(1, 0);
         Entry {
             id: EntryId::generate(),
             kind: EntryKind::Idea,
-            body: "test".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: Default::default(),
+            title: "test".to_string(),
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: Vec::new(),
         }
     }
 
@@ -308,7 +302,7 @@ mod tests {
         let entry = test_entry();
         storage.save(&entry).unwrap();
         let fetched = storage.get(entry.id).unwrap().expect("row should exist");
-        assert_eq!(fetched.body, entry.body);
+        assert_eq!(fetched.title, entry.title);
         assert_eq!(fetched.kind, entry.kind);
         assert_eq!(fetched.id.0, entry.id.0);
     }
@@ -318,23 +312,18 @@ mod tests {
         let tempdir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
 
-        let device = DeviceId::generate();
-        let make = |ms: u64, body: &str| {
-            let hlc = HybridLogicalClock {
-                physical_ms: ms,
-                logical: 0,
-                device_id: device,
-            };
+        let make = |ms: u64, title: &str| {
+            let hlc = Hlc::pack(ms, 0);
             Entry {
                 id: EntryId::generate(),
                 kind: EntryKind::Idea,
-                body: body.to_string(),
-                created_at: hlc,
-                created_on_device: device,
-                last_modified_at: hlc,
-                last_modified_on_device: device,
-                project: None,
-                tags: Default::default(),
+                title: title.to_string(),
+                body: String::new(),
+                status: None,
+                created_hlc: hlc,
+                updated_hlc: hlc,
+                deleted_at: None,
+                tags: Vec::new(),
             }
         };
 
@@ -347,9 +336,9 @@ mod tests {
 
         let all = storage.list(None).unwrap();
         assert_eq!(all.len(), 3);
-        assert_eq!(all[0].body, "newest");
-        assert_eq!(all[1].body, "middle");
-        assert_eq!(all[2].body, "oldest");
+        assert_eq!(all[0].title, "newest");
+        assert_eq!(all[1].title, "middle");
+        assert_eq!(all[2].title, "oldest");
     }
 
     #[test]
@@ -357,31 +346,26 @@ mod tests {
         let tempdir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
 
-        let device = DeviceId::generate();
         for ms in [1000u64, 2000, 3000] {
-            let hlc = HybridLogicalClock {
-                physical_ms: ms,
-                logical: 0,
-                device_id: device,
-            };
+            let hlc = Hlc::pack(ms, 0);
             storage
                 .save(&Entry {
                     id: EntryId::generate(),
                     kind: EntryKind::Idea,
-                    body: format!("entry-{ms}"),
-                    created_at: hlc,
-                    created_on_device: device,
-                    last_modified_at: hlc,
-                    last_modified_on_device: device,
-                    project: None,
-                    tags: Default::default(),
+                    title: format!("entry-{ms}"),
+                    body: String::new(),
+                    status: None,
+                    created_hlc: hlc,
+                    updated_hlc: hlc,
+                    deleted_at: None,
+                    tags: Vec::new(),
                 })
                 .unwrap();
         }
 
         let limited = storage.list(Some(1)).unwrap();
         assert_eq!(limited.len(), 1);
-        assert_eq!(limited[0].body, "entry-3000");
+        assert_eq!(limited[0].title, "entry-3000");
     }
 
     #[test]
@@ -447,23 +431,18 @@ mod tests {
     fn record_activity_body_truncated_at_80() {
         let tempdir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
-        let long_body = "a".repeat(200);
+        let hlc = Hlc::pack(1, 0);
+        let long_title = "a".repeat(200);
         let entry = Entry {
             id: EntryId::generate(),
             kind: EntryKind::Idea,
-            body: long_body,
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: Default::default(),
+            title: long_title,
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: Vec::new(),
         };
         storage.save(&entry).unwrap();
         storage
@@ -498,44 +477,34 @@ mod tests {
 
     #[test]
     fn list_recurring_templates_filters_correctly() {
-        use braint_proto::{
-            DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock, PrincipalTag, TagSet,
-        };
+        use braint_proto::{Entry, EntryId, EntryKind, Hlc, TaskStatus};
         let tempdir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
+        let hlc = Hlc::pack(1, 0);
 
-        // Task with recurring tag.
+        // Task with repeat tag.
         let recurring = Entry {
             id: EntryId::generate(),
             kind: EntryKind::Task,
-            body: "take meds".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: TagSet {
-                principal: vec![PrincipalTag::Recurring("daily".to_string())],
-                free: vec![],
-            },
+            title: "take meds".to_string(),
+            body: String::new(),
+            status: Some(TaskStatus::Open),
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: vec!["repeat:daily".to_string()],
         };
         // Plain idea (should not appear).
         let idea = Entry {
             id: EntryId::generate(),
             kind: EntryKind::Idea,
-            body: "explore CRDTs".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: Default::default(),
+            title: "explore CRDTs".to_string(),
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: Vec::new(),
         };
 
         storage.save(&recurring).unwrap();

@@ -2,7 +2,7 @@ mod common;
 
 use braint_proto::{
     EntryFilter, EntryKind, IngestRequest, IngestResponse, ListRequest, ListResponse,
-    METHOD_INGEST, METHOD_LIST, PrincipalTag, Source,
+    METHOD_INGEST, METHOD_LIST, Source, TaskStatus,
 };
 
 #[tokio::test]
@@ -38,7 +38,7 @@ async fn todo_done_roundtrip() {
     let list_req = ListRequest {
         filter: EntryFilter {
             kind: Some(EntryKind::Task),
-            principal_match: vec![PrincipalTag::Status("done".to_string())],
+            status: Some(TaskStatus::Done),
             ..Default::default()
         },
         limit: None,
@@ -88,7 +88,7 @@ async fn todo_block_then_unblock() {
             &ListRequest {
                 filter: EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Status("blocked".to_string())],
+                    status: Some(TaskStatus::Blocked),
                     ..Default::default()
                 },
                 limit: None,
@@ -119,7 +119,7 @@ async fn todo_block_then_unblock() {
             &ListRequest {
                 filter: EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Status("open".to_string())],
+                    status: Some(TaskStatus::Open),
                     ..Default::default()
                 },
                 limit: None,
@@ -219,7 +219,7 @@ async fn done_is_idempotent() {
             &ListRequest {
                 filter: EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Status("done".to_string())],
+                    status: Some(TaskStatus::Done),
                     ..Default::default()
                 },
                 limit: None,
@@ -228,10 +228,5 @@ async fn done_is_idempotent() {
         .await
         .expect("list");
     assert_eq!(list_resp.entries.len(), 1);
-    let tags = &list_resp.entries[0].tags.principal;
-    let status_count = tags
-        .iter()
-        .filter(|t| matches!(t, PrincipalTag::Status(_)))
-        .count();
-    assert_eq!(status_count, 1, "only one status: tag after repeated done");
+    assert_eq!(list_resp.entries[0].status, Some(TaskStatus::Done));
 }

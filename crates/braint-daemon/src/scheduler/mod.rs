@@ -1,7 +1,7 @@
 //! Recurring task scheduler — checks templates at midnight and spawns daily instances.
 
 use crate::server::state::DaemonState;
-use braint_proto::{EntryChange, EntryKind, EntryLink, LinkType, PrincipalTag, TagSet};
+use braint_proto::{EntityId, EntryChange, EntryKind, EntryLink, LinkType, TaskStatus};
 use chrono::{Datelike, Local, Weekday};
 use std::time::Duration;
 
@@ -58,17 +58,10 @@ async fn check_and_spawn(state: &DaemonState) -> anyhow::Result<()> {
 
     for template in templates {
         let schedule = template
-            .tags
-            .principal
-            .iter()
-            .find_map(|t| {
-                if let PrincipalTag::Recurring(s) = t {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
+            .tag_value("repeat")
+            .or_else(|| template.tag_value("recurring"))
+            .unwrap_or_default()
+            .to_string();
 
         if !should_spawn(&schedule, today_weekday) {
             continue;
@@ -88,31 +81,26 @@ async fn check_and_spawn(state: &DaemonState) -> anyhow::Result<()> {
         let hlc = state.clock.now();
         let instance_id = braint_proto::EntryId::generate();
 
-        let principal: Vec<PrincipalTag> = template
+        let mut tags: Vec<String> = template
             .tags
-            .principal
             .iter()
-            .filter(|t| !matches!(t, PrincipalTag::Recurring(_)))
+            .filter(|t| {
+                !t.starts_with("repeat:") && !t.starts_with("recurring:") && !t.starts_with("when:")
+            })
             .cloned()
-            .chain([
-                PrincipalTag::When("today".to_string()),
-                PrincipalTag::Status("open".to_string()),
-            ])
             .collect();
+        tags.push("when:today".to_string());
 
         let instance = braint_proto::Entry {
             id: instance_id,
             kind: EntryKind::Task,
+            title: template.title.clone(),
             body: template.body.clone(),
-            created_at: hlc,
-            created_on_device: state.device_id,
-            last_modified_at: hlc,
-            last_modified_on_device: state.device_id,
-            project: template.project.clone(),
-            tags: TagSet {
-                principal,
-                free: template.tags.free.clone(),
-            },
+            status: Some(TaskStatus::Open),
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags,
         };
 
         {
@@ -124,17 +112,13 @@ async fn check_and_spawn(state: &DaemonState) -> anyhow::Result<()> {
                 .record_activity(EntryChange::Created, &instance)
                 .map_err(|e| anyhow::anyhow!("activity error: {e}"))?;
 
-            let created_at_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-
             storage
                 .save_link(&EntryLink {
-                    from: template.id,
-                    to: instance_id,
+                    from: EntityId::from(template.id),
+                    to: EntityId::from(instance_id),
                     link_type: LinkType::ParentOf,
-                    created_at_ms,
+                    added_hlc: hlc,
+                    removed_hlc: None,
                 })
                 .map_err(|e| anyhow::anyhow!("link error: {e}"))?;
 

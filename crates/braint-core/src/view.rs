@@ -1,15 +1,15 @@
-//! Read-only task view derived from Entry.
+//! Read-only task view derived from [`Entry`].
 
-use braint_proto::{Entry, EntryId, EntryKind, PrincipalTag, ProjectId};
+use braint_proto::{Entry, EntryId, EntryKind, TaskStatus};
 
 /// Read-only view of a Task entry with status and scheduling fields resolved.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskView {
     pub id: EntryId,
-    pub body: String,
-    pub project: Option<ProjectId>,
-    /// Resolved status; defaults to "open" if not tagged.
-    pub status: String,
+    pub title: String,
+    pub projects: Vec<String>,
+    /// Resolved status; defaults to `TaskStatus::Open` if unset.
+    pub status: TaskStatus,
     pub priority: Option<String>,
     /// True if tagged `when:today`.
     pub when_today: bool,
@@ -21,37 +21,16 @@ impl TaskView {
         if entry.kind != EntryKind::Task {
             return None;
         }
-        let status = entry
-            .tags
-            .principal
-            .iter()
-            .find_map(|t| {
-                if let PrincipalTag::Status(s) = t {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "open".to_string());
 
-        let priority = entry.tags.principal.iter().find_map(|t| {
-            if let PrincipalTag::Priority(p) = t {
-                Some(p.clone())
-            } else {
-                None
-            }
-        });
-
-        let when_today = entry
-            .tags
-            .principal
-            .iter()
-            .any(|t| matches!(t, PrincipalTag::When(w) if w == "today"));
+        let status = entry.status.unwrap_or(TaskStatus::Open);
+        let projects = entry.projects().into_iter().map(str::to_string).collect();
+        let priority = entry.tag_value("priority").map(str::to_string);
+        let when_today = entry.has_tag("when:today");
 
         Some(Self {
             id: entry.id,
-            body: entry.body.clone(),
-            project: entry.project.clone(),
+            title: entry.title.clone(),
+            projects,
             status,
             priority,
             when_today,
@@ -62,99 +41,81 @@ impl TaskView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braint_proto::{DeviceId, EntryId, HybridLogicalClock, TagSet};
+    use braint_proto::{EntryId, Hlc};
 
-    fn make_todo(status: Option<&str>, when: Option<&str>, priority: Option<&str>) -> Entry {
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
-        let mut principal = Vec::new();
-        if let Some(s) = status {
-            principal.push(PrincipalTag::Status(s.to_string()));
-        }
-        if let Some(w) = when {
-            principal.push(PrincipalTag::When(w.to_string()));
-        }
-        if let Some(p) = priority {
-            principal.push(PrincipalTag::Priority(p.to_string()));
-        }
+    fn make_task(status: Option<TaskStatus>, tags: Vec<&str>) -> Entry {
+        let hlc = Hlc::pack(1_000, 0);
         Entry {
             id: EntryId::generate(),
             kind: EntryKind::Task,
-            body: "test task".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: TagSet {
-                principal,
-                free: vec![],
-            },
+            title: "test task".to_string(),
+            body: String::new(),
+            status,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: tags.into_iter().map(str::to_string).collect(),
         }
     }
 
     fn make_idea() -> Entry {
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
+        let hlc = Hlc::pack(1_000, 0);
         Entry {
             id: EntryId::generate(),
             kind: EntryKind::Idea,
-            body: "not a todo".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: Default::default(),
+            title: "not a task".to_string(),
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: Vec::new(),
         }
     }
 
     #[test]
-    fn non_todo_returns_none() {
+    fn non_task_returns_none() {
         assert!(TaskView::from_entry(&make_idea()).is_none());
     }
 
     #[test]
     fn defaults_status_open() {
-        let view = TaskView::from_entry(&make_todo(None, None, None)).unwrap();
-        assert_eq!(view.status, "open");
+        let view = TaskView::from_entry(&make_task(None, vec![])).unwrap();
+        assert_eq!(view.status, TaskStatus::Open);
     }
 
     #[test]
     fn reads_status_done() {
-        let view = TaskView::from_entry(&make_todo(Some("done"), None, None)).unwrap();
-        assert_eq!(view.status, "done");
+        let view = TaskView::from_entry(&make_task(Some(TaskStatus::Done), vec![])).unwrap();
+        assert_eq!(view.status, TaskStatus::Done);
     }
 
     #[test]
     fn when_today_detected() {
-        let view = TaskView::from_entry(&make_todo(None, Some("today"), None)).unwrap();
+        let view = TaskView::from_entry(&make_task(None, vec!["when:today"])).unwrap();
         assert!(view.when_today);
     }
 
     #[test]
     fn when_other_not_today() {
-        let view = TaskView::from_entry(&make_todo(None, Some("tomorrow"), None)).unwrap();
+        let view = TaskView::from_entry(&make_task(None, vec!["when:tomorrow"])).unwrap();
         assert!(!view.when_today);
     }
 
     #[test]
-    fn priority_extracted() {
-        let view = TaskView::from_entry(&make_todo(None, None, Some("high"))).unwrap();
-        assert_eq!(view.priority, Some("high".to_string()));
+    fn priority_and_projects_extracted() {
+        let view = TaskView::from_entry(&make_task(
+            None,
+            vec!["priority:high", "project:braint", "project:homelab"],
+        ))
+        .unwrap();
+        assert_eq!(view.priority.as_deref(), Some("high"));
+        assert_eq!(view.projects, vec!["braint", "homelab"]);
     }
 
     #[test]
     fn cancelled_status_read() {
-        let view = TaskView::from_entry(&make_todo(Some("cancelled"), None, None)).unwrap();
-        assert_eq!(view.status, "cancelled");
+        let view = TaskView::from_entry(&make_task(Some(TaskStatus::Cancelled), vec![])).unwrap();
+        assert_eq!(view.status, TaskStatus::Cancelled);
     }
 }

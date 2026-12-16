@@ -1,4 +1,4 @@
-use braint_proto::{Entry, EntryChange, PrincipalTag};
+use braint_proto::{Entry, EntryChange};
 use chrono::Local;
 use ratatui::{
     Frame,
@@ -131,11 +131,7 @@ impl TasksPanel {
             .iter()
             .filter(|e| {
                 let is_open = entry_status(e) == "open";
-                let when_today = e
-                    .tags
-                    .principal
-                    .iter()
-                    .any(|t| matches!(t, PrincipalTag::When(w) if w == &today));
+                let when_today = e.tag_value("when") == Some(today.as_str());
                 is_open && when_today
             })
             .collect()
@@ -224,10 +220,7 @@ impl TasksPanel {
                 match date_filter {
                     DateFilter::Today => {
                         let today = today_date();
-                        e.tags
-                            .principal
-                            .iter()
-                            .any(|t| matches!(t, PrincipalTag::When(w) if w == &today))
+                        e.tag_value("when") == Some(today.as_str())
                     }
                     DateFilter::All => true,
                 }
@@ -335,22 +328,11 @@ impl Panel for TasksPanel {
                     "cancelled" => theme_status_cancelled,
                     _ => theme_status_open,
                 };
-                let priority = e
-                    .tags
-                    .principal
-                    .iter()
-                    .find_map(|t| {
-                        if let PrincipalTag::Priority(p) = t {
-                            Some(p.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or("");
+                let priority = e.tag_value("priority").unwrap_or("");
 
                 let fixed = 8usize;
                 let body_width = list_width.saturating_sub(fixed);
-                let body = truncate_str(e.body.as_str(), body_width);
+                let body = truncate_str(e.title.as_str(), body_width);
 
                 ListItem::new(Line::from(vec![
                     Span::styled(glyph, Style::default().fg(glyph_color)),

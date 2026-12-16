@@ -30,28 +30,23 @@ fn initial_render_is_stable() {
 
 #[test]
 fn after_entries_shows_in_scratch() {
-    use braint_proto::{DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock, TagSet};
+    use braint_proto::{Entry, EntryId, EntryKind, Hlc};
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     let mut app = App::new();
 
-    let device = DeviceId::generate();
-    let hlc = HybridLogicalClock {
-        physical_ms: 1000,
-        logical: 0,
-        device_id: device,
-    };
+    let hlc = Hlc::pack(1000, 0);
     for i in 0..3 {
         let entry = Entry {
             id: EntryId::generate(),
             kind: EntryKind::Idea,
-            body: format!("test entry {i}"),
-            project: None,
-            tags: TagSet::default(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
+            title: format!("test entry {i}"),
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: Vec::new(),
         };
         app.scratch.push(entry);
     }

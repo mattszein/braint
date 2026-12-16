@@ -3,9 +3,9 @@
 use crate::error::{CliError, Result};
 use crate::output::OutputMode;
 use braint_api::Client;
-use braint_proto::{EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, PrincipalTag};
+use braint_proto::{EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST};
 
-/// List recurring task templates (tasks with a `recurring:*` tag).
+/// List recurring task templates (tasks with a `repeat:*` or `recurring:*` tag).
 pub async fn list(socket: &str, mode: &OutputMode) -> Result<()> {
     let client = Client::connect(socket)
         .await
@@ -29,12 +29,7 @@ pub async fn list(socket: &str, mode: &OutputMode) -> Result<()> {
     let recurring: Vec<_> = resp
         .entries
         .iter()
-        .filter(|e| {
-            e.tags
-                .principal
-                .iter()
-                .any(|t| matches!(t, PrincipalTag::Recurring(_)))
-        })
+        .filter(|e| e.tag_value("repeat").is_some() || e.tag_value("recurring").is_some())
         .collect();
 
     if recurring.is_empty() {
@@ -44,21 +39,12 @@ pub async fn list(socket: &str, mode: &OutputMode) -> Result<()> {
 
     println!("recurring tasks ({}):", recurring.len());
     for entry in recurring {
-        let id_short = entry.id.to_string();
-        let id_short = &id_short[..8];
+        let id_short = entry.id.short();
         let schedule = entry
-            .tags
-            .principal
-            .iter()
-            .find_map(|t| {
-                if let PrincipalTag::Recurring(s) = t {
-                    Some(s.as_str())
-                } else {
-                    None
-                }
-            })
+            .tag_value("repeat")
+            .or_else(|| entry.tag_value("recurring"))
             .unwrap_or("?");
-        println!("  [{id_short}] recurring:{schedule}  {}", entry.body);
+        println!("  [{id_short}] repeat:{schedule}  {}", entry.title);
     }
     Ok(())
 }

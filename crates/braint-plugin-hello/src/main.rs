@@ -1,9 +1,7 @@
 //! braint-plugin-hello — a minimal example plugin that contributes the `hello` verb.
 
 use braint_plugin_sdk::Plugin;
-use braint_proto::{
-    DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock, TagSet, plugin::PluginVerbResponse,
-};
+use braint_proto::{Entry, EntryId, EntryKind, Hlc, plugin::PluginVerbResponse};
 
 fn main() {
     Plugin::new("hello", "0.1.0")
@@ -12,32 +10,27 @@ fn main() {
             "Creates a capture entry greeting the argument",
             false,
             |req| {
-                let body = if req.body.is_empty() {
+                let title = if req.body.is_empty() {
                     "hello".to_string()
                 } else {
                     format!("hello {}", req.body)
                 };
 
-                let now = std::time::SystemTime::now()
+                let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_millis() as u64;
-                let device_id = DeviceId::generate();
-                let hlc = HybridLogicalClock {
-                    physical_ms: now,
-                    logical: 0,
-                    device_id,
-                };
+                let hlc = Hlc::pack(now_ms, 0);
                 let entry = Entry {
                     id: EntryId::generate(),
                     kind: EntryKind::Idea,
-                    body,
-                    project: None,
-                    tags: TagSet::default(),
-                    created_at: hlc,
-                    created_on_device: device_id,
-                    last_modified_at: hlc,
-                    last_modified_on_device: device_id,
+                    title,
+                    body: String::new(),
+                    status: None,
+                    created_hlc: hlc,
+                    updated_hlc: hlc,
+                    deleted_at: None,
+                    tags: Vec::new(),
                 };
                 Ok(PluginVerbResponse::Create { entry })
             },

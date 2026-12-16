@@ -1,4 +1,8 @@
-use crate::{Entry, EntryId, EntryKind, EntryLink, LinkType, PrincipalTag, ProjectId};
+//! Transitional 0.1 JSON-RPC method constants and request/response DTOs.
+//!
+//! Replaced by typed `/api/v1` REST & WebSocket DTOs (`crate::api`) in Phase 2.
+
+use crate::{Entry, EntryId, EntryKind, EntryLink, LinkType, TaskStatus};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -42,6 +46,7 @@ pub enum IngestResponse {
     Committed {
         entry_id: EntryId,
         kind: EntryKind,
+        title: String,
         body: String,
     },
 }
@@ -56,9 +61,9 @@ pub enum SubscriptionTopic {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EntryFilter {
     pub kind: Option<EntryKind>,
-    pub project: Option<ProjectId>,
-    pub free_tags: Vec<String>,
-    pub principal_match: Vec<PrincipalTag>,
+    pub project: Option<String>,
+    pub status: Option<TaskStatus>,
+    pub tags: Vec<String>,
     pub untriaged: bool,
     pub since_ms: Option<u64>,
 }

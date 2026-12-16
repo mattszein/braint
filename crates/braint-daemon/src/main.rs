@@ -1,4 +1,4 @@
-use braint_core::Clock;
+use braint_core::HlcClock;
 use braint_daemon::{
     config::{DaemonConfig, load_or_create_device_id},
     plugin::PluginManager,
@@ -23,7 +23,7 @@ async fn main() -> anyhow::Result<()> {
 
     let device_id = load_or_create_device_id(&config.device_id_path)?;
     let storage = Storage::open(&config.db_path)?;
-    let clock = Clock::new(device_id);
+    let clock = HlcClock::new(device_id);
 
     // Load plugins from configured directories.
     let plugins = PluginManager::load(&config.plugin_dirs)

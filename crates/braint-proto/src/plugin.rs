@@ -1,6 +1,6 @@
-//! Plugin protocol types — manifests, verb requests, and responses.
+//! Plugin protocol types — manifests, verb requests, drafts, and responses.
 
-use crate::{Entry, EntryKind, ProjectId, TagSet};
+use crate::{Entry, EntryId, EntryKind, TaskStatus};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version this daemon supports. Plugins must declare a matching value.
@@ -31,7 +31,7 @@ pub struct PluginManifest {
     pub verbs: Vec<VerbManifest>,
     /// Event topic glob patterns this plugin subscribes to (Phase 7).
     pub events_subscribed: Vec<String>,
-    /// Entry kinds this plugin owns (informational; Phase 6 enforcement).
+    /// Entry kinds this plugin owns (informational).
     pub kinds_owned: Vec<EntryKind>,
 }
 
@@ -42,12 +42,41 @@ pub struct PluginVerbRequest {
     pub verb: String,
     /// Free-form body text extracted by the parser.
     pub body: String,
-    /// Optional project extracted from the header tokens.
-    pub project: Option<ProjectId>,
-    /// Structured and free tags extracted from the header tokens.
-    pub tags: TagSet,
+    /// Normalized tags extracted from the header tokens (includes `project:<name>`).
+    pub tags: Vec<String>,
     /// Populated when the verb's [`VerbManifest::takes_entry_id`] is `true`.
     pub current_entry: Option<Entry>,
+}
+
+/// Draft returned by a plugin when creating a new entry; `braintd` stamps ID, device, and HLC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginEntryDraft {
+    pub kind: EntryKind,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub status: Option<TaskStatus>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Patch returned by a plugin when updating an existing entry; `braintd` stamps HLC and op-log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginEntryPatch {
+    pub id: EntryId,
+    #[serde(default)]
+    pub kind: Option<EntryKind>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub status: Option<Option<TaskStatus>>,
+    #[serde(default)]
+    pub add_tags: Vec<String>,
+    #[serde(default)]
+    pub remove_tags: Vec<String>,
 }
 
 /// Plugin → Daemon: the plugin's response to a verb invocation.

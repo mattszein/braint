@@ -1,28 +1,8 @@
-//! Entry-link persistence — save, delete, and query cross-entry relationships.
+//! Entry-link persistence — transitional 0.1 storage module.
 
-use braint_proto::{EntryId, EntryLink, LinkType};
+use braint_proto::{EntityId, EntryId, EntryLink, Hlc, LinkType};
 use rusqlite::Connection;
-
-fn encode_link_type(lt: LinkType) -> &'static str {
-    match lt {
-        LinkType::RelatesTo => "relates_to",
-        LinkType::ParentOf => "parent_of",
-        LinkType::ChildOf => "child_of",
-        LinkType::Blocks => "blocks",
-        LinkType::BlockedBy => "blocked_by",
-    }
-}
-
-fn decode_link_type(s: &str) -> Option<LinkType> {
-    match s {
-        "relates_to" => Some(LinkType::RelatesTo),
-        "parent_of" => Some(LinkType::ParentOf),
-        "child_of" => Some(LinkType::ChildOf),
-        "blocks" => Some(LinkType::Blocks),
-        "blocked_by" => Some(LinkType::BlockedBy),
-        _ => None,
-    }
-}
+use std::str::FromStr;
 
 /// Persist a link between two entries.
 pub fn save_link(conn: &Connection, link: &EntryLink) -> rusqlite::Result<()> {
@@ -32,8 +12,8 @@ pub fn save_link(conn: &Connection, link: &EntryLink) -> rusqlite::Result<()> {
         rusqlite::params![
             link.from.0.as_bytes(),
             link.to.0.as_bytes(),
-            encode_link_type(link.link_type),
-            link.created_at_ms as i64,
+            link.link_type.as_str(),
+            link.added_hlc.physical_ms() as i64,
         ],
     )?;
     Ok(())
@@ -48,11 +28,7 @@ pub fn delete_link(
 ) -> rusqlite::Result<bool> {
     let n = conn.execute(
         "DELETE FROM entry_links WHERE from_entry_id = ?1 AND to_entry_id = ?2 AND link_type = ?3",
-        rusqlite::params![
-            from.0.as_bytes(),
-            to.0.as_bytes(),
-            encode_link_type(link_type),
-        ],
+        rusqlite::params![from.0.as_bytes(), to.0.as_bytes(), link_type.as_str(),],
     )?;
     Ok(n > 0)
 }
@@ -71,13 +47,13 @@ pub fn list_links_for(conn: &Connection, entry_id: EntryId) -> rusqlite::Result<
         let lt_str: String = row.get(2)?;
         let created_at_ms: i64 = row.get(3)?;
 
-        let from = braint_proto::EntryId(Uuid::from_slice(&from_bytes).map_err(|e| {
+        let from = EntityId(Uuid::from_slice(&from_bytes).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e))
         })?);
-        let to = braint_proto::EntryId(Uuid::from_slice(&to_bytes).map_err(|e| {
+        let to = EntityId(Uuid::from_slice(&to_bytes).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Blob, Box::new(e))
         })?);
-        let link_type = decode_link_type(&lt_str).ok_or_else(|| {
+        let link_type = LinkType::from_str(&lt_str).map_err(|_| {
             rusqlite::Error::FromSqlConversionFailure(
                 2,
                 rusqlite::types::Type::Text,
@@ -91,7 +67,8 @@ pub fn list_links_for(conn: &Connection, entry_id: EntryId) -> rusqlite::Result<
             from,
             to,
             link_type,
-            created_at_ms: created_at_ms as u64,
+            added_hlc: Hlc::pack(created_at_ms as u64, 0),
+            removed_hlc: None,
         })
     })?;
     let mut result = Vec::new();
@@ -111,24 +88,19 @@ mod tests {
         Storage::open(&dir.path().join("test.db")).unwrap()
     }
 
-    fn make_entry(storage: &mut Storage, body: &str) -> EntryId {
-        use braint_proto::{DeviceId, Entry, EntryKind, HybridLogicalClock};
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
+    fn make_entry(storage: &mut Storage, title: &str) -> EntryId {
+        use braint_proto::{Entry, EntryKind};
+        let hlc = Hlc::pack(1, 0);
         let entry = Entry {
             id: EntryId::generate(),
             kind: EntryKind::Idea,
-            body: body.to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: Default::default(),
+            title: title.to_string(),
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags: Vec::new(),
         };
         let id = entry.id;
         storage.save(&entry).unwrap();
@@ -143,10 +115,11 @@ mod tests {
 
         storage
             .save_link(&EntryLink {
-                from: a,
-                to: b,
+                from: EntityId::from(a),
+                to: EntityId::from(b),
                 link_type: LinkType::RelatesTo,
-                created_at_ms: 1000,
+                added_hlc: Hlc::pack(1000, 0),
+                removed_hlc: None,
             })
             .unwrap();
 
@@ -154,7 +127,6 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].link_type, LinkType::RelatesTo);
 
-        // Bidirectional: link also visible from B side.
         let links_b = storage.list_links_for(b).unwrap();
         assert_eq!(links_b.len(), 1);
     }
@@ -167,16 +139,16 @@ mod tests {
 
         storage
             .save_link(&EntryLink {
-                from: a,
-                to: b,
+                from: EntityId::from(a),
+                to: EntityId::from(b),
                 link_type: LinkType::Blocks,
-                created_at_ms: 2000,
+                added_hlc: Hlc::pack(2000, 0),
+                removed_hlc: None,
             })
             .unwrap();
 
         let removed = storage.delete_link(a, b, LinkType::Blocks).unwrap();
         assert!(removed);
-
         assert!(storage.list_links_for(a).unwrap().is_empty());
     }
 

@@ -276,9 +276,9 @@ impl App {
                 3 => matches!(e.kind, EntryKind::Task),
                 _ => true,
             })
-            .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
+            .filter(|e| query.is_empty() || e.title.to_lowercase().contains(&query))
             .filter(|e| entry_matches_tag_filter(e, tag_f))
-            .filter(|e| global_f.is_empty() || e.body.to_lowercase().contains(&global_f))
+            .filter(|e| global_f.is_empty() || e.title.to_lowercase().contains(&global_f))
             .collect()
     }
 
@@ -310,17 +310,7 @@ impl App {
     }
 
     pub fn build_tag_remove_items(entry: &Entry) -> Vec<String> {
-        let mut items: Vec<String> = Vec::new();
-        if let Some(p) = &entry.project {
-            items.push(format!("project:{}", p.0));
-        }
-        for t in &entry.tags.principal {
-            items.push(format!("{}:{}", t.prefix(), t.value()));
-        }
-        for f in &entry.tags.free {
-            items.push(format!("#{f}"));
-        }
-        items
+        entry.tags.clone()
     }
 
     /// Materialize pending pane effects for `area` when `focused`.

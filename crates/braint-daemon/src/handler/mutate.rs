@@ -4,24 +4,20 @@ use crate::server::state::DaemonState;
 use braint_core::VerbInvocation;
 use braint_proto::{
     ERR_NOT_FOUND, ERR_PARSE, ERR_STORAGE, ERR_VALIDATION, EntryChange, EntryId, EntryKind,
-    IngestResponse, JsonRpcError, PrincipalTag,
+    IngestResponse, JsonRpcError, TaskStatus,
 };
 
-/// Map a lifecycle verb name to the new status string value.
-fn verb_to_status(verb: &str) -> Option<&'static str> {
+fn verb_to_status(verb: &str) -> Option<TaskStatus> {
     match verb {
-        "done" => Some("done"),
-        "cancel" => Some("cancelled"),
-        "block" => Some("blocked"),
-        "unblock" => Some("open"),
+        "done" => Some(TaskStatus::Done),
+        "cancel" => Some(TaskStatus::Cancelled),
+        "block" => Some(TaskStatus::Blocked),
+        "unblock" => Some(TaskStatus::Open),
         _ => None,
     }
 }
 
-/// Handle a lifecycle mutation verb (done, cancel, block, unblock).
-///
-/// Parses the first body token as an entry UUID, validates the entry is a Todo,
-/// rewrites its `status:` principal tag, and publishes an `Updated` notification.
+/// Handle a lifecycle mutation verb (`done`, `cancel`, `block`, `unblock`).
 pub async fn handle(
     state: &DaemonState,
     invocation: VerbInvocation,
@@ -33,8 +29,13 @@ pub async fn handle(
         )
     })?;
 
-    let id = parse_entry_id(&invocation.body)
+    let token = invocation
+        .positional
+        .first()
+        .ok_or_else(|| JsonRpcError::new(ERR_PARSE, "expected entry ID: empty body"))?;
+    let uuid = uuid::Uuid::parse_str(token)
         .map_err(|e| JsonRpcError::new(ERR_PARSE, format!("expected entry ID: {e}")))?;
+    let id = EntryId(uuid);
 
     let mut entry = state
         .storage
@@ -54,22 +55,12 @@ pub async fn handle(
         ));
     }
 
-    // Replace any existing status: tag — idempotent by design.
-    entry
-        .tags
-        .principal
-        .retain(|t| !matches!(t, PrincipalTag::Status(_)));
-    entry
-        .tags
-        .principal
-        .push(PrincipalTag::Status(new_status.to_string()));
-
-    let hlc = state.clock.now();
-    entry.last_modified_at = hlc;
-    entry.last_modified_on_device = state.device_id;
+    entry.status = Some(new_status);
+    entry.updated_hlc = state.clock.now();
 
     let entry_id = entry.id;
     let kind = entry.kind;
+    let title = entry.title.clone();
     let body = entry.body.clone();
 
     state
@@ -84,12 +75,7 @@ pub async fn handle(
     Ok(IngestResponse::Committed {
         entry_id,
         kind,
+        title,
         body,
     })
-}
-
-fn parse_entry_id(body: &str) -> Result<EntryId, String> {
-    let token = body.split_whitespace().next().ok_or("empty body")?;
-    let uuid = uuid::Uuid::parse_str(token).map_err(|e| e.to_string())?;
-    Ok(EntryId(uuid))
 }

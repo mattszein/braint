@@ -1,203 +1,384 @@
-//! Verb grammar parser — first-token dispatch, pure string operations.
+//! Verb grammar parser — 0.2 simplified verbs, multi-project tags, `+tag`/`-tag`, quote-aware.
 //!
 //! No external parser crates. No regex. No I/O.
 
-use braint_proto::{EntryKind, PrincipalTag, ProjectId, TagSet};
-
 use crate::error::{CoreError, Result};
+use braint_proto::{EntryKind, TaskStatus};
 
-/// A fully-parsed verb invocation: kind, body, optional project, and tags.
-#[derive(Debug, Clone, PartialEq)]
+/// Built-in 0.2 verbs recognized by the parser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinVerb {
+    Idea,
+    Task,
+    Note,
+    Done,
+    Cancel,
+    Status,
+    Edit,
+    Tag,
+    Rm,
+    Link,
+    Unlink,
+    Focus,
+}
+
+impl BuiltinVerb {
+    fn from_normalized(verb: &str) -> Option<Self> {
+        match verb {
+            "idea" => Some(Self::Idea),
+            "task" | "todo" => Some(Self::Task),
+            "note" => Some(Self::Note),
+            "done" => Some(Self::Done),
+            "cancel" => Some(Self::Cancel),
+            "status" => Some(Self::Status),
+            "edit" => Some(Self::Edit),
+            "tag" => Some(Self::Tag),
+            "rm" => Some(Self::Rm),
+            "link" => Some(Self::Link),
+            "unlink" => Some(Self::Unlink),
+            "focus" => Some(Self::Focus),
+            _ => None,
+        }
+    }
+
+    /// Entry kind created by this verb, if it is a creation verb.
+    pub const fn entry_kind(self) -> Option<EntryKind> {
+        match self {
+            Self::Idea => Some(EntryKind::Idea),
+            Self::Task => Some(EntryKind::Task),
+            Self::Note => Some(EntryKind::Note),
+            _ => None,
+        }
+    }
+}
+
+/// Parsed verb invocation containing normalized verb, kind, title/body, status, and tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerbInvocation {
-    /// The verb name, normalized (lowercase, stripped of punctuation).
+    /// Normalized verb name (lowercase, stripped of leading/trailing punctuation).
     pub verb: String,
-    /// For built-in creation verbs: the kind. `None` for extension (plugin) verbs.
+    /// Built-in 0.2 verb, or `None` for extension/plugin verbs.
+    pub builtin: Option<BuiltinVerb>,
+    /// For built-in creation verbs (`idea`, `task`, `note`): the `EntryKind`.
     pub kind: Option<EntryKind>,
-    /// The free-form body text.
+    /// Primary short title line.
+    pub title: String,
+    /// Optional multi-line details (lines after the first line).
     pub body: String,
-    /// Optional project assignment.
-    pub project: Option<ProjectId>,
-    /// Structured and free tags parsed from header tokens.
-    pub tags: TagSet,
-    /// Unrecognized header tokens collected when a `--` separator is present.
-    /// Used by CRUD verbs to pass an entry ID before the separator.
+    /// Explicit task status parsed from `status:<state>`.
+    pub status: Option<TaskStatus>,
+    /// Multi-valued `project:<name>` memberships parsed from header tokens.
+    pub projects: Vec<String>,
+    /// Normalized tags to add (includes `project:<name>`, `when:*`, `due:*`, `repeat:*`, `#free`, etc.).
+    pub add_tags: Vec<String>,
+    /// Normalized tags to remove (via `-tag` on `tag` / `edit`).
+    pub remove_tags: Vec<String>,
+    /// Positional arguments (e.g. entry IDs, link endpoints, focus target).
     pub positional: Vec<String>,
 }
 
-/// Returns `true` if `verb` is a lifecycle mutation verb.
+/// Normalize a single tag token (`project:Braint` -> `project:braint`, `urgent` or `#urgent` -> `#urgent`).
 ///
-/// Lifecycle verbs route to the mutation handler, not a plugin or creation handler.
-/// They share the same `kind: None` parse result as plugin extension verbs.
-pub fn is_lifecycle_verb(verb: &str) -> bool {
-    matches!(verb, "done" | "cancel" | "block" | "unblock")
+/// Returns `None` if the tag is empty or malformed (e.g. `"#"`, `":foo"`, `"bar:"`).
+pub fn normalize_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((key, val)) = trimmed.split_once(':') {
+        let k = key.trim_start_matches('#').trim();
+        let v = val.trim();
+        if k.is_empty() || v.is_empty() {
+            return None;
+        }
+        return Some(format!("{k}:{v}"));
+    }
+    let name = trimmed.trim_start_matches('#');
+    if name.is_empty() {
+        return None;
+    }
+    Some(format!("#{name}"))
 }
 
-/// Returns `true` if `verb` is a CRUD verb.
-///
-/// CRUD verbs route to the crud handler, after lifecycle, before creation.
-pub fn is_crud_verb(verb: &str) -> bool {
-    matches!(
-        verb,
-        "view" | "update" | "delete" | "tag" | "untag" | "retype"
-    )
+#[derive(Debug, Clone)]
+struct Token {
+    text: String,
+    quoted: bool,
+    end_byte: usize,
 }
 
-/// Known prefix strings that prevent `for <next>` from consuming a project id.
-const KNOWN_PREFIXES: &[&str] = &[
+/// Split `input` on whitespace while respecting double-quoted phrases (`"audit firewall rules"`).
+fn tokenize_quotes(input: &str) -> Result<Vec<Token>> {
+    let mut tokens = Vec::new();
+    let mut iter = input.char_indices().peekable();
+
+    while let Some(&(start, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+            continue;
+        }
+        if ch == '"' {
+            iter.next(); // consume opening quote
+            let mut buf = String::new();
+            let mut closed_end = None;
+            for (idx, c) in iter.by_ref() {
+                if c == '"' {
+                    closed_end = Some(idx + c.len_utf8());
+                    break;
+                }
+                buf.push(c);
+            }
+            let Some(end_byte) = closed_end else {
+                return Err(CoreError::Parse("unterminated double quote".to_string()));
+            };
+            tokens.push(Token {
+                text: buf,
+                quoted: true,
+                end_byte,
+            });
+        } else {
+            let mut buf = String::new();
+            let mut end_byte = start;
+            while let Some(&(idx, c)) = iter.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                buf.push(c);
+                end_byte = idx + c.len_utf8();
+                iter.next();
+            }
+            tokens.push(Token {
+                text: buf,
+                quoted: false,
+                end_byte,
+            });
+        }
+    }
+
+    Ok(tokens)
+}
+
+const PRINCIPAL_TAG_PREFIXES: &[&str] = &[
     "project:",
-    "status:",
     "priority:",
     "when:",
     "due:",
+    "repeat:",
     "scope:",
-    "recurring:",
-    "type:",
     "kind:",
-    "tags:",
-    "#",
 ];
 
-fn has_known_prefix(token: &str) -> bool {
-    KNOWN_PREFIXES.iter().any(|p| token.starts_with(p))
+fn is_principal_tag_token(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    PRINCIPAL_TAG_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
-/// Parse a verb invocation from free-form text.
-///
-/// Grammar:
-/// ```text
-/// <verb> [header-tokens]* [— | --] [body text]
-/// ```
-///
-/// The first token (case-insensitive) selects the `EntryKind` for built-in verbs.
-/// For unknown verbs, `kind` is `None` and the daemon will route to a plugin.
-/// Everything between the verb and the separator (if any) is the header.
-/// Everything after the separator is the body.
-/// If there is no separator, unrecognized header tokens form the body.
-pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
+fn push_unique(vec: &mut Vec<String>, item: String) {
+    if !vec.contains(&item) {
+        vec.push(item);
+    }
+}
 
+fn split_title_and_body(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    match trimmed.split_once('\n') {
+        Some((first, rest)) => (first.trim().to_string(), rest.trim().to_string()),
+        None => (trimmed.to_string(), String::new()),
+    }
+}
+
+fn parse_with_tokens(
+    input: &str,
+    verb_normalized: String,
+    builtin: Option<BuiltinVerb>,
+    rest: &[Token],
+) -> Result<VerbInvocation> {
+    let kind = builtin.and_then(BuiltinVerb::entry_kind);
+
+    let sep_pos = rest
+        .iter()
+        .position(|t| !t.quoted && (t.text == "--" || t.text == "\u{2014}"));
+
+    let header_tokens: &[Token] = match sep_pos {
+        Some(sep) => &rest[..sep],
+        None => rest,
+    };
+    let has_separator = sep_pos.is_some();
+
+    let mut status: Option<TaskStatus> = None;
+    let mut projects: Vec<String> = Vec::new();
+    let mut add_tags: Vec<String> = Vec::new();
+    let mut remove_tags: Vec<String> = Vec::new();
+    let mut text_accum: Vec<String> = Vec::new();
+    let mut positional: Vec<String> = Vec::new();
+
+    for tok in header_tokens {
+        if tok.quoted {
+            if kind.is_some() || !has_separator {
+                text_accum.push(tok.text.clone());
+            } else {
+                positional.push(tok.text.clone());
+            }
+            continue;
+        }
+
+        let raw = tok.text.as_str();
+        let lower = raw.to_ascii_lowercase();
+
+        // Check `status:<state>`
+        if let Some(val) = lower.strip_prefix("status:") {
+            let parsed: TaskStatus = val
+                .parse()
+                .map_err(|_| CoreError::MalformedTag(format!("invalid status value: '{val}'")))?;
+            status = Some(parsed);
+            continue;
+        }
+
+        // Check `+tag` and `-tag` syntax (note: `--` separator was already split above).
+        if let Some(inner) = raw.strip_prefix('+')
+            && let Some(norm) = normalize_tag(inner)
+        {
+            if let Some(proj) = norm.strip_prefix("project:") {
+                push_unique(&mut projects, proj.to_string());
+            }
+            push_unique(&mut add_tags, norm);
+            continue;
+        }
+        if matches!(builtin, Some(BuiltinVerb::Tag | BuiltinVerb::Edit))
+            && let Some(inner) = raw.strip_prefix('-')
+            && let Some(norm) = normalize_tag(inner)
+        {
+            push_unique(&mut remove_tags, norm);
+            continue;
+        }
+
+        // Check `project:<name>`
+        if let Some(val) = lower.strip_prefix("project:") {
+            let norm = normalize_tag(&format!("project:{val}"))
+                .ok_or_else(|| CoreError::MalformedTag("empty project name".to_string()))?;
+            let proj_name = norm
+                .strip_prefix("project:")
+                .expect("prefix checked")
+                .to_string();
+            push_unique(&mut projects, proj_name);
+            push_unique(&mut add_tags, norm);
+            continue;
+        }
+
+        // Check `tags:a,b` shorthand or principal tags (`when:`, `due:`, `repeat:`, `priority:`, `scope:`, `kind:`)
+        if let Some(val) = lower.strip_prefix("tags:") {
+            for item in val.split(',') {
+                if let Some(norm) = normalize_tag(item) {
+                    push_unique(&mut add_tags, norm);
+                }
+            }
+            continue;
+        }
+
+        if is_principal_tag_token(raw) {
+            let norm = normalize_tag(raw)
+                .ok_or_else(|| CoreError::MalformedTag(format!("malformed tag '{raw}'")))?;
+            push_unique(&mut add_tags, norm);
+            continue;
+        }
+
+        if raw.starts_with('#')
+            && let Some(norm) = normalize_tag(raw)
+        {
+            push_unique(&mut add_tags, norm);
+            continue;
+        }
+
+        // Allow bare `key:value` free tags inside `tag` / `edit` or legacy `untag`.
+        if (matches!(builtin, Some(BuiltinVerb::Tag | BuiltinVerb::Edit))
+            || verb_normalized == "untag")
+            && raw.contains(':')
+            && let Some(norm) = normalize_tag(raw)
+        {
+            push_unique(&mut add_tags, norm);
+            continue;
+        }
+
+        // Unrecognized header token:
+        if kind.is_some() {
+            if !has_separator {
+                text_accum.push(raw.to_string());
+            } else {
+                positional.push(raw.to_string());
+            }
+        } else {
+            positional.push(raw.to_string());
+        }
+    }
+
+    let raw_text = match sep_pos {
+        Some(sep) => input[rest[sep].end_byte..].trim().to_string(),
+        None => text_accum.join(" "),
+    };
+    let (title, body) = split_title_and_body(&raw_text);
+
+    Ok(VerbInvocation {
+        verb: verb_normalized,
+        builtin,
+        kind,
+        title,
+        body,
+        status,
+        projects,
+        add_tags,
+        remove_tags,
+        positional,
+    })
+}
+
+fn normalize_verb_token(raw: &str) -> String {
+    raw.to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '.' | ',' | '-' | '_'))
+        .collect()
+}
+
+/// Parse an explicit verb invocation (`<verb> [tokens...]`).
+///
+/// Unknown first tokens yield `builtin: None, kind: None` so callers can route
+/// extension verbs to plugins.
+pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
+    let tokens = tokenize_quotes(text)?;
     if tokens.is_empty() {
         return Err(CoreError::Verb("empty input".to_string()));
     }
 
-    // Two-word "to do" detection: Voxtype transcribes "to do" as two words.
-    let (verb_normalized, rest_start) = if tokens.len() >= 2
-        && tokens[0].to_lowercase() == "to"
-        && tokens[1].to_lowercase() == "do"
-    {
-        ("task".to_string(), 2usize)
+    let verb_normalized = if tokens[0].quoted {
+        return parse_with_tokens(text, "idea".to_string(), Some(BuiltinVerb::Idea), &tokens);
     } else {
-        let n: String = tokens[0]
-            .to_lowercase()
-            .chars()
-            .filter(|c| !matches!(c, '.' | ',' | '-' | '_'))
-            .collect();
-        (n, 1usize)
+        normalize_verb_token(&tokens[0].text)
     };
 
-    let kind = match verb_normalized.as_str() {
-        "idea" => Some(EntryKind::Idea),
-        "task" | "todo" => Some(EntryKind::Task),
-        "note" => Some(EntryKind::Note),
-        "capture" => Some(EntryKind::Idea),
-        _ => None,
-    };
-
-    // Find separator index in the tail (after verb tokens).
-    let sep_pos = tokens[rest_start..]
-        .iter()
-        .position(|t| *t == "\u{2014}" || *t == "--")
-        .map(|i| i + rest_start); // adjust for the slice offset
-
-    // Split into header tokens and body tokens
-    let (header_tokens, body_tokens): (&[&str], &[&str]) = match sep_pos {
-        Some(sep) => (&tokens[rest_start..sep], &tokens[sep + 1..]),
-        None => (&tokens[rest_start..], &[]),
-    };
-
-    let has_separator = sep_pos.is_some();
-
-    let mut project: Option<ProjectId> = None;
-    let mut principal: Vec<PrincipalTag> = Vec::new();
-    let mut free: Vec<String> = Vec::new();
-    let mut body_accum: Vec<&str> = Vec::new();
-    let mut positional: Vec<String> = Vec::new();
-
-    let mut i = 0;
-    while i < header_tokens.len() {
-        let tok = header_tokens[i];
-
-        if tok == "for" {
-            // `for <next_word>` — consume next word as project if it doesn't start with a known prefix
-            if let Some(next) = header_tokens.get(i + 1).filter(|n| !has_known_prefix(n)) {
-                project = Some(ProjectId(next.to_string()));
-                i += 2;
-                continue;
-            }
-            // `for` with no valid next — fall through to unrecognized
-            if has_separator {
-                // silently ignore
-            } else {
-                body_accum.push(tok);
-            }
-            i += 1;
-            continue;
-        }
-
-        if let Some(val) = tok.strip_prefix("project:") {
-            project = Some(ProjectId(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("status:") {
-            principal.push(PrincipalTag::Status(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("priority:") {
-            principal.push(PrincipalTag::Priority(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("when:") {
-            principal.push(PrincipalTag::When(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("due:") {
-            principal.push(PrincipalTag::Due(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("scope:") {
-            principal.push(PrincipalTag::Scope(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("recurring:") {
-            principal.push(PrincipalTag::Recurring(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("type:") {
-            principal.push(PrincipalTag::Type(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("kind:") {
-            principal.push(PrincipalTag::Kind(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("tags:") {
-            for tag in val.split(',') {
-                let t = tag.trim();
-                if !t.is_empty() {
-                    free.push(t.to_string());
-                }
-            }
-        } else if let Some(val) = tok.strip_prefix('#') {
-            if !val.is_empty() {
-                free.push(val.to_string());
-            }
-        } else {
-            // unrecognized token
-            if has_separator {
-                positional.push(tok.to_string());
-            } else {
-                body_accum.push(tok);
-            }
-        }
-
-        i += 1;
+    if verb_normalized.is_empty() {
+        return Err(CoreError::Verb("empty verb".to_string()));
     }
 
-    // Build body
-    let body = if has_separator {
-        body_tokens.join(" ").trim().to_string()
-    } else {
-        body_accum.join(" ").trim().to_string()
-    };
+    let builtin = BuiltinVerb::from_normalized(&verb_normalized);
+    parse_with_tokens(text, verb_normalized, builtin, &tokens[1..])
+}
 
-    Ok(VerbInvocation {
-        verb: verb_normalized,
-        kind,
-        body,
-        project,
-        tags: TagSet { principal, free },
-        positional,
-    })
+/// Parse shorthand human capture text, defaulting to `idea` when the first token
+/// is not a built-in verb.
+pub fn parse_shorthand(text: &str) -> Result<VerbInvocation> {
+    let tokens = tokenize_quotes(text)?;
+    if tokens.is_empty() {
+        return Err(CoreError::Verb("empty input".to_string()));
+    }
+
+    if !tokens[0].quoted {
+        let verb_normalized = normalize_verb_token(&tokens[0].text);
+        if let Some(builtin) = BuiltinVerb::from_normalized(&verb_normalized) {
+            return parse_with_tokens(text, verb_normalized, Some(builtin), &tokens[1..]);
+        }
+    }
+
+    parse_with_tokens(text, "idea".to_string(), Some(BuiltinVerb::Idea), &tokens)
 }

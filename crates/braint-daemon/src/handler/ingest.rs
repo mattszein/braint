@@ -1,11 +1,22 @@
 //! Ingest handler — parse verb and commit immediately for all sources.
 
 use crate::server::state::DaemonState;
-use braint_core::{is_crud_verb, is_lifecycle_verb, parse_verb};
+use braint_core::parse_verb;
 use braint_proto::{
-    ERR_PARSE, ERR_STORAGE, EntryChange, EntryId, IngestRequest, IngestResponse, JsonRpcError,
-    PluginVerbRequest, PluginVerbResponse,
+    ERR_PARSE, ERR_STORAGE, EntryChange, EntryId, EntryKind, IngestRequest, IngestResponse,
+    JsonRpcError, PluginVerbRequest, PluginVerbResponse, TaskStatus,
 };
+
+fn is_legacy_lifecycle_verb(verb: &str) -> bool {
+    matches!(verb, "done" | "cancel" | "block" | "unblock")
+}
+
+fn is_legacy_crud_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "view" | "update" | "delete" | "tag" | "untag" | "retype"
+    )
+}
 
 /// Handle an ingest request: parse the verb, route to plugin or built-in handler.
 pub async fn handle(
@@ -17,9 +28,15 @@ pub async fn handle(
 
     // If a plugin owns this verb, route there.
     if state.plugins.owns_verb(&invocation.verb) {
-        // For `takes_entry_id` verbs, parse the first body token as a UUID and fetch the entry.
+        let plugin_body = if !invocation.title.is_empty() {
+            invocation.title.clone()
+        } else {
+            invocation.positional.join(" ")
+        };
+
+        // For `takes_entry_id` verbs, parse the first token as a UUID and fetch the entry.
         let current_entry = if state.plugins.verb_takes_entry_id(&invocation.verb) {
-            let entry_id = parse_entry_id_from_body(&invocation.body)
+            let entry_id = parse_entry_id_from_body(&plugin_body)
                 .map_err(|e| JsonRpcError::new(ERR_PARSE, format!("expected entry ID: {e}")))?;
             state
                 .storage
@@ -33,9 +50,8 @@ pub async fn handle(
 
         let plugin_req = PluginVerbRequest {
             verb: invocation.verb.clone(),
-            body: invocation.body.clone(),
-            project: invocation.project.clone(),
-            tags: invocation.tags.clone(),
+            body: plugin_body,
+            tags: invocation.add_tags.clone(),
             current_entry,
         };
 
@@ -49,35 +65,45 @@ pub async fn handle(
     }
 
     // Lifecycle verb: done, cancel, block, unblock.
-    if is_lifecycle_verb(&invocation.verb) {
+    if is_legacy_lifecycle_verb(&invocation.verb) {
         return super::mutate::handle(state, invocation).await;
     }
 
-    // CRUD verb: view, update, delete, tag, untag.
-    if is_crud_verb(&invocation.verb) {
+    // CRUD verb: view, update, delete, tag, untag, retype.
+    if is_legacy_crud_verb(&invocation.verb) {
         return super::crud::handle(state, invocation).await;
     }
 
-    // Built-in creation verb: kind must be Some.
-    let kind = invocation.kind.ok_or_else(|| {
-        JsonRpcError::new(ERR_PARSE, format!("unknown verb: {}", invocation.verb))
-    })?;
+    // Built-in creation verb: kind must be Some (or legacy "capture" alias).
+    let kind = invocation
+        .kind
+        .or_else(|| (invocation.verb == "capture").then_some(EntryKind::Idea))
+        .ok_or_else(|| {
+            JsonRpcError::new(ERR_PARSE, format!("unknown verb: {}", invocation.verb))
+        })?;
 
     let hlc = state.clock.now();
+    let status = if kind == EntryKind::Task {
+        Some(invocation.status.unwrap_or(TaskStatus::Open))
+    } else {
+        None
+    };
+
     let entry = braint_proto::Entry {
         id: EntryId::generate(),
         kind,
+        title: invocation.title,
         body: invocation.body,
-        project: invocation.project,
-        tags: invocation.tags,
-        created_at: hlc,
-        created_on_device: state.device_id,
-        last_modified_at: hlc,
-        last_modified_on_device: state.device_id,
+        status,
+        created_hlc: hlc,
+        updated_hlc: hlc,
+        deleted_at: None,
+        tags: invocation.add_tags,
     };
 
     let id: EntryId = entry.id;
     let kind = entry.kind;
+    let title = entry.title.clone();
     let body = entry.body.clone();
 
     state
@@ -92,6 +118,7 @@ pub async fn handle(
     Ok(IngestResponse::Committed {
         entry_id: id,
         kind,
+        title,
         body,
     })
 }
@@ -112,6 +139,7 @@ async fn handle_plugin_response(
         PluginVerbResponse::Create { entry } => {
             let id = entry.id;
             let kind = entry.kind;
+            let title = entry.title.clone();
             let body = entry.body.clone();
             state
                 .storage
@@ -123,12 +151,14 @@ async fn handle_plugin_response(
             Ok(IngestResponse::Committed {
                 entry_id: id,
                 kind,
+                title,
                 body,
             })
         }
         PluginVerbResponse::Update { entry } => {
             let id = entry.id;
             let kind = entry.kind;
+            let title = entry.title.clone();
             let body = entry.body.clone();
             state
                 .storage
@@ -140,16 +170,15 @@ async fn handle_plugin_response(
             Ok(IngestResponse::Committed {
                 entry_id: id,
                 kind,
+                title,
                 body,
             })
         }
-        PluginVerbResponse::Noop => {
-            // Return a synthetic "committed" with a nil UUID to signal no-op.
-            Ok(IngestResponse::Committed {
-                entry_id: EntryId(uuid::Uuid::nil()),
-                kind: braint_proto::EntryKind::Idea,
-                body: String::new(),
-            })
-        }
+        PluginVerbResponse::Noop => Ok(IngestResponse::Committed {
+            entry_id: EntryId(uuid::Uuid::nil()),
+            kind: EntryKind::Idea,
+            title: String::new(),
+            body: String::new(),
+        }),
     }
 }

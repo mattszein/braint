@@ -2,7 +2,7 @@ mod common;
 
 use braint_proto::{
     EntryFilter, EntryKind, IngestRequest, IngestResponse, ListRequest, ListResponse,
-    METHOD_INGEST, METHOD_LIST, PrincipalTag, Source,
+    METHOD_INGEST, METHOD_LIST, Source, TaskStatus,
 };
 
 /// done tasks appear in review (since_ms filter + status:done)
@@ -49,7 +49,7 @@ async fn review_lists_done_tasks_since_threshold() {
             &ListRequest {
                 filter: EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Status("done".to_string())],
+                    status: Some(TaskStatus::Done),
                     since_ms: Some(threshold),
                     ..Default::default()
                 },

@@ -1,0 +1,147 @@
+//! Typed REST and WebSocket DTOs for `braintd` (`/api/v1/*`).
+
+use crate::{
+    DeviceId, DocumentRef, EntityId, Entry, EntryKind, EntryLink, Hlc, LinkDirection, TaskStatus,
+};
+use serde::{Deserialize, Serialize};
+
+/// Create a new core entry (`POST /api/v1/entries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateEntryRequest {
+    pub kind: EntryKind,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub status: Option<TaskStatus>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Patch an existing entry (`PATCH /api/v1/entries/:id`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateEntryRequest {
+    #[serde(default)]
+    pub kind: Option<EntryKind>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub status: Option<Option<TaskStatus>>,
+}
+
+/// Add and/or remove tags on an entry (`PATCH /api/v1/entries/:id/tags`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagPatchRequest {
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+/// Create a link using a canonical or inverse direction (`POST /api/v1/links`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateLinkRequest {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub direction: LinkDirection,
+}
+
+/// Structured query parameters for `GET /api/v1/search` and `braint-storage` queries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub kind: Option<EntryKind>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub status: Option<TaskStatus>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub untriaged: bool,
+    #[serde(default)]
+    pub when: Option<String>,
+    #[serde(default)]
+    pub since_hlc: Option<Hlc>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Combined entry + document search response.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub entries: Vec<Entry>,
+    pub documents: Vec<DocumentRef>,
+}
+
+/// Append-only activity log row (`GET /api/v1/activity`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityRecord {
+    pub seq: i64,
+    pub ts_ms: i64,
+    pub device_id: DeviceId,
+    pub actor: String,
+    pub change_type: String,
+    pub entity_id: EntityId,
+    pub summary: String,
+}
+
+/// Query parameters for `GET /api/v1/activity`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListActivityQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub before_seq: Option<i64>,
+}
+
+/// Human shorthand verb capture payload (`POST /api/v1/ingest`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestTextRequest {
+    pub text: String,
+    #[serde(default)]
+    pub focus_project: Option<String>,
+}
+
+/// Live WebSocket delta event emitted on `/api/v1/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum WsEvent {
+    EntryCreated {
+        entry: Entry,
+    },
+    EntryUpdated {
+        entry: Entry,
+    },
+    EntryDeleted {
+        id: crate::EntryId,
+        deleted_at: Hlc,
+    },
+    LinkAdded {
+        link: EntryLink,
+    },
+    LinkRemoved {
+        link: EntryLink,
+    },
+    DocRefUpserted {
+        doc: DocumentRef,
+    },
+    DocRefDeleted {
+        id: crate::DocumentRefId,
+        deleted_at: Hlc,
+    },
+    Activity {
+        record: ActivityRecord,
+    },
+}
+
+/// Structured HTTP error payload returned by `/api/v1/*`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiErrorResponse {
+    pub code: String,
+    pub message: String,
+}

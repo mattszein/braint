@@ -359,14 +359,13 @@ fn render_detail_strip(app: &App, f: &mut Frame, area: Rect) {
     let glyph_color = app.theme.status_color(status_str);
     let badge = theme::kind_badge(entry.kind);
     let badge_color = app.theme.kind_color(entry.kind);
-    let proj = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
-    let id_str = entry.id.to_string();
-    let id_short = &id_str[..8];
-    let created_ago = theme::time_ago(entry.created_at.physical_ms);
-    let modified_ago = theme::time_ago(entry.last_modified_at.physical_ms);
+    let proj = entry.first_project().unwrap_or("—");
+    let id_short = entry.id.short();
+    let created_ago = theme::time_ago(entry.created_hlc.physical_ms());
+    let modified_ago = theme::time_ago(entry.updated_hlc.physical_ms());
 
     let body_width = inner.width.saturating_sub(8) as usize;
-    let body_preview = truncate_str(&entry.body, body_width);
+    let body_preview = truncate_str(&entry.title, body_width);
 
     let is_todo = entry.kind == EntryKind::Task;
     let hint = if is_todo {
@@ -379,24 +378,17 @@ fn render_detail_strip(app: &App, f: &mut Frame, area: Rect) {
         "  Tags: ",
         Style::default().fg(Color::DarkGray),
     )];
-    if entry.tags.principal.is_empty() && entry.tags.free.is_empty() {
+    if entry.tags.is_empty() {
         tag_spans.push(Span::styled("—", Style::default().fg(Color::DarkGray)));
     } else {
         let secondary = app.theme.secondary;
-        for t in &entry.tags.principal {
-            let text = format!(" {}:{} ", t.prefix(), t.value());
-            tag_spans.push(Span::styled(
-                text,
-                Style::default().bg(secondary).fg(Color::Black),
-            ));
-            tag_spans.push(Span::raw(" "));
-        }
-        for ft in &entry.tags.free {
-            let text = format!(" #{ft} ");
-            tag_spans.push(Span::styled(
-                text,
-                Style::default().bg(Color::DarkGray).fg(Color::White),
-            ));
+        for t in &entry.tags {
+            let style = if t.contains(':') {
+                Style::default().bg(secondary).fg(Color::Black)
+            } else {
+                Style::default().bg(Color::DarkGray).fg(Color::White)
+            };
+            tag_spans.push(Span::styled(format!(" {t} "), style));
             tag_spans.push(Span::raw(" "));
         }
     }

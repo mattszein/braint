@@ -3,8 +3,8 @@
 use crate::tui::app::{App, ReviewLens};
 use braint_api::Client;
 use braint_proto::{
-    EntryFilter, EntryKind, IngestRequest, LinkRequest, LinkResponse, LinkType, ListRequest,
-    ListResponse, METHOD_INGEST, METHOD_LINK, METHOD_LIST, PrincipalTag, Source,
+    EntryFilter, EntryKind, IngestRequest, LinkDirection, LinkRequest, LinkResponse, ListRequest,
+    ListResponse, METHOD_INGEST, METHOD_LINK, METHOD_LIST, Source, TaskStatus,
 };
 use crossterm::event::{KeyCode, KeyEvent};
 
@@ -30,7 +30,7 @@ pub async fn handle_detail(
         }
         KeyCode::Char('e') => {
             if let Some(entry) = &app.detail_entry {
-                app.edit_buffer = Some(entry.body.clone());
+                app.edit_buffer = Some(entry.title.clone());
             }
         }
         KeyCode::Char('d') if is_todo => {
@@ -130,7 +130,7 @@ pub async fn load_review(app: &mut App, client: &mut Client) {
             &ListRequest {
                 filter: EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Status("done".to_string())],
+                    status: Some(TaskStatus::Done),
                     since_ms: Some(since),
                     ..Default::default()
                 },
@@ -151,7 +151,7 @@ pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut Clie
         .entries
         .iter()
         .filter(|e| Some(e.id) != detail_id)
-        .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
+        .filter(|e| query.is_empty() || e.title.to_lowercase().contains(&query))
         .collect();
 
     match key.code {
@@ -166,19 +166,25 @@ pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut Clie
                 app.detail_entry.as_ref().map(|e| e.id),
                 candidates.get(app.link_target_cursor),
             ) {
-                let link_type = [
-                    LinkType::RelatesTo,
-                    LinkType::ParentOf,
-                    LinkType::ChildOf,
-                    LinkType::Blocks,
-                    LinkType::BlockedBy,
+                let dir = [
+                    LinkDirection::RelatesTo,
+                    LinkDirection::ParentOf,
+                    LinkDirection::ChildOf,
+                    LinkDirection::Blocks,
+                    LinkDirection::BlockedBy,
                 ]
                 .get(app.link_type_cursor)
                 .copied()
-                .unwrap_or(LinkType::RelatesTo);
+                .unwrap_or(LinkDirection::RelatesTo);
+                let (link_type, swap) = dir.to_canonical();
+                let (req_from, req_to) = if swap {
+                    (to_entry.id, from)
+                } else {
+                    (from, to_entry.id)
+                };
                 let req = LinkRequest {
-                    from,
-                    to: to_entry.id,
+                    from: req_from,
+                    to: req_to,
                     link_type,
                 };
                 match client
