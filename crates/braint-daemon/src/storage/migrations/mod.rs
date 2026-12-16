@@ -8,6 +8,12 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0004_remove_capture",
         include_str!("0004_remove_capture.sql"),
     ),
+    ("0005_todo_to_task", include_str!("0005_todo_to_task.sql")),
+    ("0006_entry_links", include_str!("0006_entry_links.sql")),
+    (
+        "0007_scheduler_state",
+        include_str!("0007_scheduler_state.sql"),
+    ),
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {

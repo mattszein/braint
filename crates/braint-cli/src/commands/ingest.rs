@@ -51,7 +51,7 @@ pub async fn run(
 fn kind_action(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Idea => "idea added",
-        EntryKind::Todo => "todo added",
+        EntryKind::Task => "task added",
         EntryKind::Note => "note added",
     }
 }

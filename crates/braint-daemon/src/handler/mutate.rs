@@ -44,7 +44,7 @@ pub async fn handle(
         .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?
         .ok_or_else(|| JsonRpcError::new(ERR_NOT_FOUND, format!("entry not found: {id}")))?;
 
-    if entry.kind != EntryKind::Todo {
+    if entry.kind != EntryKind::Task {
         return Err(JsonRpcError::new(
             ERR_VALIDATION,
             format!(

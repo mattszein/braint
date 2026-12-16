@@ -8,6 +8,7 @@ pub mod error;
 pub mod handler;
 pub mod pending;
 pub mod plugin;
+pub mod scheduler;
 pub mod server;
 pub mod storage;
 pub mod subscription;

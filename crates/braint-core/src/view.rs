@@ -2,7 +2,7 @@
 
 use braint_proto::{Entry, EntryId, EntryKind, PrincipalTag, ProjectId};
 
-/// Read-only view of a Todo entry with status and scheduling fields resolved.
+/// Read-only view of a Task entry with status and scheduling fields resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskView {
     pub id: EntryId,
@@ -16,9 +16,9 @@ pub struct TaskView {
 }
 
 impl TaskView {
-    /// Returns `None` if `entry` is not a `Todo`.
+    /// Returns `None` if `entry` is not a `Task`.
     pub fn from_entry(entry: &Entry) -> Option<Self> {
-        if entry.kind != EntryKind::Todo {
+        if entry.kind != EntryKind::Task {
             return None;
         }
         let status = entry
@@ -83,7 +83,7 @@ mod tests {
         }
         Entry {
             id: EntryId::generate(),
-            kind: EntryKind::Todo,
+            kind: EntryKind::Task,
             body: "test task".to_string(),
             created_at: hlc,
             created_on_device: device,

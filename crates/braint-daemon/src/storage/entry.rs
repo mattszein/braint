@@ -4,7 +4,7 @@ use braint_proto::{Entry, EntryKind, PrincipalTag, TagSet};
 pub fn encode_kind(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Idea => "idea",
-        EntryKind::Todo => "todo",
+        EntryKind::Task => "task",
         EntryKind::Note => "note",
     }
 }
@@ -13,7 +13,8 @@ pub fn encode_kind(kind: EntryKind) -> &'static str {
 pub fn decode_kind(s: &str) -> Option<EntryKind> {
     match s {
         "idea" | "capture" => Some(EntryKind::Idea),
-        "todo" => Some(EntryKind::Todo),
+        // NOTE: "todo" kept for backward compat with pre-phase-5 databases.
+        "task" | "todo" => Some(EntryKind::Task),
         "note" => Some(EntryKind::Note),
         _ => None,
     }

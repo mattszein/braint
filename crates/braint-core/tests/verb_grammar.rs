@@ -69,7 +69,7 @@ fn idea_for_project_with_separator() {
 fn todo_priority_when_no_separator() {
     check(Case {
         input: "todo finish parser priority:high when:today",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "finish parser",
         project: None,
         principal: vec![
@@ -85,7 +85,7 @@ fn todo_priority_when_no_separator() {
 fn todo_for_project_with_separator_and_priority() {
     check(Case {
         input: "todo for my-project \u{2014} finish auth refactor priority:high",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "finish auth refactor priority:high",
         project: Some("my-project"),
         principal: vec![],
@@ -176,7 +176,7 @@ fn idea_tags_prefix_no_separator() {
 fn todo_status_when_scope_with_separator() {
     check(Case {
         input: "todo status:open when:today scope:always \u{2014} buy milk",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "buy milk",
         project: None,
         principal: vec![
@@ -190,13 +190,13 @@ fn todo_status_when_scope_with_separator() {
 
 // Case 12
 #[test]
-fn todo_repeat_with_separator() {
+fn task_recurring_with_separator() {
     check(Case {
-        input: "todo repeat:daily \u{2014} take meds",
-        kind: Some(EntryKind::Todo),
+        input: "task recurring:daily \u{2014} take meds",
+        kind: Some(EntryKind::Task),
         body: "take meds",
         project: None,
-        principal: vec![PrincipalTag::Repeat("daily".to_string())],
+        principal: vec![PrincipalTag::Recurring("daily".to_string())],
         free: vec![],
     });
 }
@@ -206,7 +206,7 @@ fn todo_repeat_with_separator() {
 fn todo_due_with_separator() {
     check(Case {
         input: "todo due:2025-01-01 \u{2014} file taxes",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "file taxes",
         project: None,
         principal: vec![PrincipalTag::Due("2025-01-01".to_string())],
@@ -284,7 +284,7 @@ fn note_for_project_with_separator_2() {
 fn todo_separator_only() {
     check(Case {
         input: "todo \u{2014} buy milk",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "buy milk",
         project: None,
         principal: vec![],
@@ -297,7 +297,7 @@ fn todo_separator_only() {
 fn todo_no_separator_body_from_tokens() {
     check(Case {
         input: "todo buy milk",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "buy milk",
         project: None,
         principal: vec![],
@@ -388,7 +388,7 @@ fn idea_hash_tag_with_separator() {
 fn todo_priority_empty_body() {
     check(Case {
         input: "todo priority:high \u{2014} ",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "",
         project: None,
         principal: vec![PrincipalTag::Priority("high".to_string())],
@@ -401,7 +401,7 @@ fn todo_priority_empty_body() {
 fn todo_priority_uppercase_value() {
     check(Case {
         input: "todo priority:HIGH \u{2014} do thing",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "do thing",
         project: None,
         principal: vec![PrincipalTag::Priority("HIGH".to_string())],
@@ -440,7 +440,7 @@ fn note_for_project_body_with_spaces() {
 fn todo_for_project_with_separator() {
     check(Case {
         input: "todo for pro-rails \u{2014} finish auth",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "finish auth",
         project: Some("pro-rails"),
         principal: vec![],
@@ -488,7 +488,7 @@ fn verb_with_leading_dot_normalized() {
 fn verb_with_trailing_comma_normalized() {
     check(Case {
         input: "todo, something important",
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         body: "something important",
         project: None,
         principal: vec![],
@@ -567,4 +567,72 @@ fn is_lifecycle_verb_rejects_others() {
     assert!(!is_lifecycle_verb("todo"));
     assert!(!is_lifecycle_verb("hello"));
     assert!(!is_lifecycle_verb(""));
+}
+
+// --- Phase 5a: task verb and two-word "to do" ---
+
+#[test]
+fn task_verb_canonical() {
+    check(Case {
+        input: "task finish parser priority:high when:today",
+        kind: Some(EntryKind::Task),
+        body: "finish parser",
+        project: None,
+        principal: vec![
+            PrincipalTag::Priority("high".to_string()),
+            PrincipalTag::When("today".to_string()),
+        ],
+        free: vec![],
+    });
+}
+
+#[test]
+fn todo_verb_alias_still_works() {
+    check(Case {
+        input: "todo buy milk",
+        kind: Some(EntryKind::Task),
+        body: "buy milk",
+        project: None,
+        principal: vec![],
+        free: vec![],
+    });
+}
+
+#[test]
+fn two_word_to_do_basic() {
+    check(Case {
+        input: "to do buy milk",
+        kind: Some(EntryKind::Task),
+        body: "buy milk",
+        project: None,
+        principal: vec![],
+        free: vec![],
+    });
+}
+
+#[test]
+fn two_word_to_do_with_tags() {
+    check(Case {
+        input: "to do when:today priority:high -- finish report",
+        kind: Some(EntryKind::Task),
+        body: "finish report",
+        project: None,
+        principal: vec![
+            PrincipalTag::When("today".to_string()),
+            PrincipalTag::Priority("high".to_string()),
+        ],
+        free: vec![],
+    });
+}
+
+#[test]
+fn two_word_to_do_for_project() {
+    check(Case {
+        input: "to do for my-project -- finish auth",
+        kind: Some(EntryKind::Task),
+        body: "finish auth",
+        project: Some("my-project"),
+        principal: vec![],
+        free: vec![],
+    });
 }

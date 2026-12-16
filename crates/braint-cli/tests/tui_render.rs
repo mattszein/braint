@@ -1,6 +1,6 @@
 //! TUI snapshot tests using ratatui's TestBackend.
 
-use braint_cli::tui::App;
+use braint_cli::tui::{App, layout};
 use ratatui::{Terminal, backend::TestBackend};
 
 #[test]
@@ -8,7 +8,7 @@ fn initial_render_is_stable() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     let mut app = App::new();
-    terminal.draw(|f| app.render(f)).unwrap();
+    terminal.draw(|f| layout::render(&mut app, f)).unwrap();
     let buffer = terminal.backend().buffer().clone();
     // Header contains brand name
     let first_line: String = (0..80)
@@ -56,7 +56,7 @@ fn after_entries_shows_in_scratch() {
         app.scratch.push(entry);
     }
 
-    terminal.draw(|f| app.render(f)).unwrap();
+    terminal.draw(|f| layout::render(&mut app, f)).unwrap();
     let buffer = terminal.backend().buffer().clone();
     let rendered: String = buffer
         .content()

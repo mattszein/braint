@@ -48,6 +48,7 @@ is-terminal = "0.4"
 futures = "0.3"
 libc = "0.2"
 tachyonfx = "0.25"
+chrono = { version = "0.4", features = ["clock"] }
 
 [profile.release]
 panic = "abort"

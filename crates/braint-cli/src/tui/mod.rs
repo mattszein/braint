@@ -1,10 +1,14 @@
 //! TUI entry point — terminal lifecycle, panic hook, event loop.
 
-mod app;
+pub mod app;
 pub mod effects;
 mod event_loop;
+pub mod input;
+pub mod layout;
+pub mod overlays;
 pub mod panels;
 pub mod theme;
+pub mod utils;
 
 use braint_client::Client;
 use crossterm::{
@@ -15,13 +19,11 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io;
 
 pub use app::App;
-pub use app::ScratchPanel;
+pub use panels::scratch::ScratchPanel;
 
 pub async fn run(client: Client) -> crate::error::Result<()> {
-    // Install panic hook FIRST so terminal is always restored
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Restore terminal before printing the panic
         let _ = disable_raw_mode();
         let _ = execute!(io::stderr(), LeaveAlternateScreen);
         original_hook(info);
@@ -37,7 +39,6 @@ pub async fn run(client: Client) -> crate::error::Result<()> {
 
     let result = event_loop::run(&mut terminal, client).await;
 
-    // Always restore terminal
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     terminal.show_cursor().ok();

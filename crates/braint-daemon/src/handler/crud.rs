@@ -54,11 +54,11 @@ fn parse_id(s: &str) -> Result<EntryId, JsonRpcError> {
 fn parse_kind(s: &str) -> Result<EntryKind, JsonRpcError> {
     match s {
         "idea" | "capture" => Ok(EntryKind::Idea),
-        "todo" => Ok(EntryKind::Todo),
+        "task" | "todo" => Ok(EntryKind::Task),
         "note" => Ok(EntryKind::Note),
         _ => Err(JsonRpcError::new(
             ERR_PARSE,
-            format!("unknown kind: '{s}' (valid: idea todo note)"),
+            format!("unknown kind: '{s}' (valid: idea task note)"),
         )),
     }
 }
@@ -156,7 +156,7 @@ async fn handle_retype(
         .ok_or_else(|| JsonRpcError::new(ERR_PARSE, "retype: expected entry ID"))?;
     let kind_str = parts
         .next()
-        .ok_or_else(|| JsonRpcError::new(ERR_PARSE, "retype: expected kind (idea todo note)"))?;
+        .ok_or_else(|| JsonRpcError::new(ERR_PARSE, "retype: expected kind (idea task note)"))?;
 
     let id = parse_id(id_str)?;
     let new_kind = parse_kind(kind_str)?;

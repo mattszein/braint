@@ -5,10 +5,11 @@
 
 mod connection;
 pub mod entry;
+pub mod link;
 pub mod migrations;
 mod query;
 
-use braint_proto::{Entry, EntryChange, EntryId, EntryKind};
+use braint_proto::{Entry, EntryChange, EntryId, EntryKind, EntryLink, LinkType};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -192,6 +193,70 @@ impl Storage {
             result.push(row?);
         }
         Ok(result)
+    }
+
+    /// List recurring task templates (Tasks with a `recurring:*` principal tag).
+    pub fn list_recurring_templates(&self) -> crate::error::Result<Vec<Entry>> {
+        let all = self.list(None)?;
+        Ok(all
+            .into_iter()
+            .filter(|e| {
+                e.kind == EntryKind::Task
+                    && e.tags
+                        .principal
+                        .iter()
+                        .any(|t| matches!(t, braint_proto::PrincipalTag::Recurring(_)))
+            })
+            .collect())
+    }
+
+    /// Return the last spawn date string for `entry_id`, or `None` if not set.
+    pub fn get_last_spawn_date(&self, entry_id: EntryId) -> crate::error::Result<Option<String>> {
+        let result = self
+            .conn
+            .query_row(
+                "SELECT last_spawn_date FROM scheduler_state WHERE entry_id = ?1",
+                [entry_id.0.as_bytes()],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        Ok(result)
+    }
+
+    /// Insert or update the scheduler_state row for `entry_id`.
+    pub fn upsert_scheduler_state(
+        &mut self,
+        entry_id: EntryId,
+        date_str: &str,
+    ) -> crate::error::Result<()> {
+        self.conn.execute(
+            "INSERT INTO scheduler_state (entry_id, last_spawn_date)
+             VALUES (?1, ?2)
+             ON CONFLICT(entry_id) DO UPDATE SET last_spawn_date = excluded.last_spawn_date",
+            rusqlite::params![entry_id.0.as_bytes(), date_str],
+        )?;
+        Ok(())
+    }
+
+    /// Persist a link between two entries.
+    pub fn save_link(&mut self, lnk: &EntryLink) -> crate::error::Result<()> {
+        link::save_link(&self.conn, lnk)?;
+        Ok(())
+    }
+
+    /// Delete a specific link. Returns `true` if the row existed.
+    pub fn delete_link(
+        &mut self,
+        from: EntryId,
+        to: EntryId,
+        link_type: LinkType,
+    ) -> crate::error::Result<bool> {
+        Ok(link::delete_link(&self.conn, from, to, link_type)?)
+    }
+
+    /// List all links involving `entry_id` (either end).
+    pub fn list_links_for(&self, entry_id: EntryId) -> crate::error::Result<Vec<EntryLink>> {
+        Ok(link::list_links_for(&self.conn, entry_id)?)
     }
 
     /// Retrieve an entry by id, or `None` if it does not exist.
@@ -429,5 +494,82 @@ mod tests {
             .unwrap();
         let seq2 = storage.last_activity_seq().unwrap();
         assert!(seq2 > seq1, "seq increases monotonically");
+    }
+
+    #[test]
+    fn list_recurring_templates_filters_correctly() {
+        use braint_proto::{
+            DeviceId, Entry, EntryId, EntryKind, HybridLogicalClock, PrincipalTag, TagSet,
+        };
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
+        let device = DeviceId::generate();
+        let hlc = HybridLogicalClock {
+            physical_ms: 1,
+            logical: 0,
+            device_id: device,
+        };
+
+        // Task with recurring tag.
+        let recurring = Entry {
+            id: EntryId::generate(),
+            kind: EntryKind::Task,
+            body: "take meds".to_string(),
+            created_at: hlc,
+            created_on_device: device,
+            last_modified_at: hlc,
+            last_modified_on_device: device,
+            project: None,
+            tags: TagSet {
+                principal: vec![PrincipalTag::Recurring("daily".to_string())],
+                free: vec![],
+            },
+        };
+        // Plain idea (should not appear).
+        let idea = Entry {
+            id: EntryId::generate(),
+            kind: EntryKind::Idea,
+            body: "explore CRDTs".to_string(),
+            created_at: hlc,
+            created_on_device: device,
+            last_modified_at: hlc,
+            last_modified_on_device: device,
+            project: None,
+            tags: Default::default(),
+        };
+
+        storage.save(&recurring).unwrap();
+        storage.save(&idea).unwrap();
+
+        let templates = storage.list_recurring_templates().unwrap();
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].id, recurring.id);
+    }
+
+    #[test]
+    fn scheduler_state_upsert_and_get() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(&tempdir.path().join("test.db")).unwrap();
+        let entry = test_entry();
+        storage.save(&entry).unwrap();
+
+        assert!(storage.get_last_spawn_date(entry.id).unwrap().is_none());
+
+        storage
+            .upsert_scheduler_state(entry.id, "2026-05-20")
+            .unwrap();
+        assert_eq!(
+            storage.get_last_spawn_date(entry.id).unwrap().as_deref(),
+            Some("2026-05-20")
+        );
+
+        // Upsert again with new date.
+        storage
+            .upsert_scheduler_state(entry.id, "2026-05-21")
+            .unwrap();
+        assert_eq!(
+            storage.get_last_spawn_date(entry.id).unwrap().as_deref(),
+            Some("2026-05-21")
+        );
     }
 }

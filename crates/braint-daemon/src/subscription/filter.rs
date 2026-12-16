@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn kind_filter_matches() {
         let idea = make_entry(EntryKind::Idea, None, &[], &[], 1000);
-        let todo = make_entry(EntryKind::Todo, None, &[], &[], 1000);
+        let todo = make_entry(EntryKind::Task, None, &[], &[], 1000);
         let f = EntryFilter {
             kind: Some(EntryKind::Idea),
             ..Default::default()
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn principal_tag_filter() {
         let e = make_entry(
-            EntryKind::Todo,
+            EntryKind::Task,
             None,
             &[],
             &[PrincipalTag::Priority("high".to_string())],
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn combined_filter_all_must_match() {
         let matching = make_entry(
-            EntryKind::Todo,
+            EntryKind::Task,
             Some("proj"),
             &["tag1"],
             &[PrincipalTag::Status("open".to_string())],
@@ -185,7 +185,7 @@ mod tests {
             2000,
         );
         let f = EntryFilter {
-            kind: Some(EntryKind::Todo),
+            kind: Some(EntryKind::Task),
             project: Some(ProjectId("proj".to_string())),
             free_tags: vec!["tag1".to_string()],
             principal_match: vec![PrincipalTag::Status("open".to_string())],

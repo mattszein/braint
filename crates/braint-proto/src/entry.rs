@@ -22,7 +22,7 @@ impl std::fmt::Display for EntryId {
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
     Idea,
-    Todo,
+    Task,
     Note,
 }
 
@@ -80,10 +80,10 @@ pub enum PrincipalTag {
     When(String),
     Due(String),
     Scope(String),
-    Repeat(String),
+    Recurring(String),
     Type(String),
     /// Carries a kind-change intent through the verb grammar (used by `update` and `retype`).
-    /// Value is the serde snake_case name: "idea", "todo", "note", "capture".
+    /// Value is the serde snake_case name: "idea", "task", "note".
     Kind(String),
 }
 
@@ -95,7 +95,7 @@ impl PrincipalTag {
             Self::When(_) => "when",
             Self::Due(_) => "due",
             Self::Scope(_) => "scope",
-            Self::Repeat(_) => "repeat",
+            Self::Recurring(_) => "recurring",
             Self::Type(_) => "type",
             Self::Kind(_) => "kind",
         }
@@ -108,7 +108,7 @@ impl PrincipalTag {
             | Self::When(v)
             | Self::Due(v)
             | Self::Scope(v)
-            | Self::Repeat(v)
+            | Self::Recurring(v)
             | Self::Type(v)
             | Self::Kind(v) => v,
         }
@@ -133,4 +133,37 @@ pub struct TagSet {
 pub enum Source {
     Cli,
     Voice,
+}
+
+/// The semantic relationship between two linked entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkType {
+    RelatesTo,
+    ParentOf,
+    ChildOf,
+    Blocks,
+    BlockedBy,
+}
+
+impl std::fmt::Display for LinkType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::RelatesTo => "relates_to",
+            Self::ParentOf => "parent_of",
+            Self::ChildOf => "child_of",
+            Self::Blocks => "blocks",
+            Self::BlockedBy => "blocked_by",
+        };
+        write!(f, "{s}")
+    }
+}
+
+/// A directional link between two entries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntryLink {
+    pub from: EntryId,
+    pub to: EntryId,
+    pub link_type: LinkType,
+    pub created_at_ms: u64,
 }

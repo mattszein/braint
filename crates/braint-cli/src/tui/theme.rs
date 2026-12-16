@@ -9,6 +9,7 @@ pub struct Theme {
     pub status_done: Color,
     pub status_blocked: Color,
     pub status_cancelled: Color,
+    pub status_in_progress: Color,
     /// Bright accent for border-glow high point.
     pub glow_hi: Color,
     /// Dim accent for border-glow low point.
@@ -29,6 +30,7 @@ impl Theme {
             "done" => self.status_done,
             "blocked" => self.status_blocked,
             "cancelled" => self.status_cancelled,
+            "in_progress" => self.status_in_progress,
             _ => self.status_open,
         }
     }
@@ -36,7 +38,7 @@ impl Theme {
     pub fn kind_color(&self, kind: EntryKind) -> Color {
         match kind {
             EntryKind::Idea => self.accent,
-            EntryKind::Todo => self.secondary,
+            EntryKind::Task => self.secondary,
             EntryKind::Note => Color::Yellow,
         }
     }
@@ -50,6 +52,7 @@ pub const VIOLET: Theme = Theme {
     status_done: Color::DarkGray,
     status_blocked: Color::Yellow,
     status_cancelled: Color::DarkGray,
+    status_in_progress: Color::Cyan,
     glow_hi: Color::LightMagenta,
     glow_lo: Color::Magenta,
 };
@@ -62,6 +65,7 @@ pub const GRUVBOX: Theme = Theme {
     status_done: Color::DarkGray,
     status_blocked: Color::Magenta,
     status_cancelled: Color::DarkGray,
+    status_in_progress: Color::Cyan,
     glow_hi: Color::LightYellow,
     glow_lo: Color::Yellow,
 };
@@ -74,6 +78,7 @@ pub const NORD: Theme = Theme {
     status_done: Color::DarkGray,
     status_blocked: Color::Yellow,
     status_cancelled: Color::DarkGray,
+    status_in_progress: Color::Blue,
     glow_hi: Color::LightCyan,
     glow_lo: Color::Cyan,
 };
@@ -83,6 +88,7 @@ pub fn status_glyph(status: &str) -> &'static str {
         "done" => "✓",
         "blocked" => "⊘",
         "cancelled" => "✗",
+        "in_progress" => "◐",
         _ => "●",
     }
 }
@@ -90,7 +96,7 @@ pub fn status_glyph(status: &str) -> &'static str {
 pub fn kind_badge(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Idea => "idea",
-        EntryKind::Todo => "todo",
+        EntryKind::Task => "task",
         EntryKind::Note => "note",
     }
 }

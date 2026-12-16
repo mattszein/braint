@@ -3,9 +3,12 @@ pub mod confirm;
 pub mod crud;
 pub mod ingest;
 pub mod lifecycle;
+pub mod link;
+pub mod recurring;
+pub mod review;
 pub mod tasks;
 
-use crate::args::{Cli, Command, TasksSubcommand};
+use crate::args::{Cli, Command, RecurringSubcommand, TasksSubcommand};
 use crate::output::OutputMode;
 use braint_proto::Source;
 
@@ -61,6 +64,21 @@ pub async fn dispatch(cli: &Cli) -> crate::error::Result<()> {
             TasksSubcommand::Cancel { entry_id } => {
                 lifecycle::run("cancel", entry_id, &socket, &mode).await
             }
+        },
+        Some(Command::Link {
+            from_id,
+            to_id,
+            r#type,
+        }) => link::link(from_id, to_id, r#type, &socket, &mode).await,
+        Some(Command::Unlink {
+            from_id,
+            to_id,
+            r#type,
+        }) => link::unlink(from_id, to_id, r#type, &socket, &mode).await,
+        Some(Command::Links { entry_id }) => link::list_links(entry_id, &socket, &mode).await,
+        Some(Command::Review { since }) => review::run(since, &socket, &mode).await,
+        Some(Command::Recurring { sub }) => match sub {
+            RecurringSubcommand::List => recurring::list(&socket, &mode).await,
         },
         None => {
             // No subcommand: check if stdin is a TTY

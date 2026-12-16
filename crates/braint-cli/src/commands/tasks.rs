@@ -14,7 +14,7 @@ pub async fn list(
     mode: &OutputMode,
 ) -> crate::error::Result<()> {
     let mut filter = EntryFilter {
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         ..Default::default()
     };
 

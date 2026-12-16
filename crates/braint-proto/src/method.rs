@@ -1,4 +1,4 @@
-use crate::{Entry, EntryId, EntryKind, PrincipalTag, ProjectId};
+use crate::{Entry, EntryId, EntryKind, EntryLink, LinkType, PrincipalTag, ProjectId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -12,6 +12,9 @@ pub const METHOD_LIST: &str = "list";
 pub const METHOD_LIST_ACTIVITY: &str = "list.activity";
 pub const METHOD_NOTIFY_ENTRY_CHANGED: &str = "notify.entry_changed";
 pub const METHOD_NOTIFY_ACTIVITY: &str = "notify.activity";
+pub const METHOD_LINK: &str = "link";
+pub const METHOD_UNLINK: &str = "unlink";
+pub const METHOD_LIST_LINKS: &str = "list_links";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestRequest {
@@ -165,4 +168,34 @@ pub struct ListActivityRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListActivityResponse {
     pub rows: Vec<ActivityNotification>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkRequest {
+    pub from: EntryId,
+    pub to: EntryId,
+    pub link_type: LinkType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkResponse {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlinkRequest {
+    pub from: EntryId,
+    pub to: EntryId,
+    pub link_type: LinkType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlinkResponse {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListLinksRequest {
+    pub entry_id: EntryId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListLinksResponse {
+    pub links: Vec<EntryLink>,
 }

@@ -197,7 +197,7 @@ async fn tag_adds_principal_tag() {
             METHOD_LIST,
             &ListRequest {
                 filter: braint_proto::EntryFilter {
-                    kind: Some(EntryKind::Todo),
+                    kind: Some(EntryKind::Task),
                     principal_match: vec![PrincipalTag::Priority("high".to_string())],
                     ..Default::default()
                 },
@@ -248,7 +248,7 @@ async fn tag_deduplicates_same_prefix() {
             METHOD_LIST,
             &ListRequest {
                 filter: braint_proto::EntryFilter {
-                    kind: Some(EntryKind::Todo),
+                    kind: Some(EntryKind::Task),
                     ..Default::default()
                 },
                 limit: None,
@@ -299,7 +299,7 @@ async fn untag_removes_principal_tag() {
             METHOD_LIST,
             &ListRequest {
                 filter: braint_proto::EntryFilter {
-                    kind: Some(EntryKind::Todo),
+                    kind: Some(EntryKind::Task),
                     principal_match: vec![PrincipalTag::Priority("high".to_string())],
                     ..Default::default()
                 },

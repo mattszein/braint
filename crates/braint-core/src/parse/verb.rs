@@ -50,7 +50,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "when:",
     "due:",
     "scope:",
-    "repeat:",
+    "recurring:",
     "type:",
     "kind:",
     "tags:",
@@ -80,30 +80,39 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
         return Err(CoreError::Verb("empty input".to_string()));
     }
 
-    let first_normalized: String = tokens[0]
-        .to_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, '.' | ',' | '-' | '_'))
-        .collect();
+    // Two-word "to do" detection: Voxtype transcribes "to do" as two words.
+    let (verb_normalized, rest_start) = if tokens.len() >= 2
+        && tokens[0].to_lowercase() == "to"
+        && tokens[1].to_lowercase() == "do"
+    {
+        ("task".to_string(), 2usize)
+    } else {
+        let n: String = tokens[0]
+            .to_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, '.' | ',' | '-' | '_'))
+            .collect();
+        (n, 1usize)
+    };
 
-    let kind = match first_normalized.as_str() {
+    let kind = match verb_normalized.as_str() {
         "idea" => Some(EntryKind::Idea),
-        "todo" => Some(EntryKind::Todo),
+        "task" | "todo" => Some(EntryKind::Task),
         "note" => Some(EntryKind::Note),
         "capture" => Some(EntryKind::Idea),
         _ => None,
     };
 
-    // Find separator index (the token that is exactly "—" or "--")
-    let sep_pos = tokens[1..]
+    // Find separator index in the tail (after verb tokens).
+    let sep_pos = tokens[rest_start..]
         .iter()
         .position(|t| *t == "\u{2014}" || *t == "--")
-        .map(|i| i + 1); // adjust for the slice offset
+        .map(|i| i + rest_start); // adjust for the slice offset
 
     // Split into header tokens and body tokens
     let (header_tokens, body_tokens): (&[&str], &[&str]) = match sep_pos {
-        Some(sep) => (&tokens[1..sep], &tokens[sep + 1..]),
-        None => (&tokens[1..], &[]),
+        Some(sep) => (&tokens[rest_start..sep], &tokens[sep + 1..]),
+        None => (&tokens[rest_start..], &[]),
     };
 
     let has_separator = sep_pos.is_some();
@@ -147,8 +156,8 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
             principal.push(PrincipalTag::Due(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("scope:") {
             principal.push(PrincipalTag::Scope(val.to_string()));
-        } else if let Some(val) = tok.strip_prefix("repeat:") {
-            principal.push(PrincipalTag::Repeat(val.to_string()));
+        } else if let Some(val) = tok.strip_prefix("recurring:") {
+            principal.push(PrincipalTag::Recurring(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("type:") {
             principal.push(PrincipalTag::Type(val.to_string()));
         } else if let Some(val) = tok.strip_prefix("kind:") {
@@ -184,7 +193,7 @@ pub fn parse_verb(text: &str) -> Result<VerbInvocation> {
     };
 
     Ok(VerbInvocation {
-        verb: first_normalized,
+        verb: verb_normalized,
         kind,
         body,
         project,

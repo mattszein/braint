@@ -92,7 +92,7 @@ async fn subscribe_filter_excludes_non_matching() {
     // Client A subscribes only for Todo entries.
     let client_a = Client::connect(socket).await.unwrap();
     let filter = EntryFilter {
-        kind: Some(EntryKind::Todo),
+        kind: Some(EntryKind::Task),
         ..EntryFilter::default()
     };
     let (_sub_id, mut notif_rx) = subscribe(&client_a, SubscriptionTopic::Scratch, filter).await;

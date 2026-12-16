@@ -132,11 +132,47 @@ pub enum Command {
         #[command(subcommand)]
         sub: TasksSubcommand,
     },
+    /// Link two entries together
+    Link {
+        /// Source entry UUID
+        from_id: String,
+        /// Target entry UUID
+        to_id: String,
+        /// Relationship type (relates-to, parent-of, child-of, blocks, blocked-by)
+        #[arg(long, default_value = "relates-to")]
+        r#type: String,
+    },
+    /// Remove a link between two entries
+    Unlink {
+        /// Source entry UUID
+        from_id: String,
+        /// Target entry UUID
+        to_id: String,
+        /// Relationship type (relates-to, parent-of, child-of, blocks, blocked-by)
+        #[arg(long)]
+        r#type: String,
+    },
+    /// List links for an entry
+    Links {
+        /// The entry UUID
+        entry_id: String,
+    },
+    /// Review done tasks filtered by time window
+    Review {
+        /// Time window: day, week, month, quarter, year
+        #[arg(long, default_value = "week")]
+        since: String,
+    },
+    /// Recurring task management subcommands
+    Recurring {
+        #[command(subcommand)]
+        sub: RecurringSubcommand,
+    },
 }
 
 #[derive(Subcommand)]
 pub enum TasksSubcommand {
-    /// List todos with optional filters
+    /// List tasks with optional filters
     List {
         /// Filter by project
         #[arg(long)]
@@ -148,9 +184,15 @@ pub enum TasksSubcommand {
         #[arg(long)]
         today: bool,
     },
-    /// Cancel a todo (lifecycle mutation)
+    /// Cancel a task (lifecycle mutation)
     Cancel {
         /// The entry UUID
         entry_id: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum RecurringSubcommand {
+    /// List recurring task templates with last spawn date
+    List,
 }

@@ -21,7 +21,7 @@ async fn todo_done_roundtrip() {
         .expect("ingest todo");
     let entry_id = match create_resp {
         IngestResponse::Committed { entry_id, kind, .. } => {
-            assert_eq!(kind, EntryKind::Todo);
+            assert_eq!(kind, EntryKind::Task);
             entry_id
         }
         _ => panic!("expected Committed"),
@@ -45,7 +45,7 @@ async fn todo_done_roundtrip() {
     // Verify status:done in storage.
     let list_req = ListRequest {
         filter: EntryFilter {
-            kind: Some(EntryKind::Todo),
+            kind: Some(EntryKind::Task),
             principal_match: vec![PrincipalTag::Status("done".to_string())],
             ..Default::default()
         },
@@ -98,7 +98,7 @@ async fn todo_block_then_unblock() {
             METHOD_LIST,
             &ListRequest {
                 filter: EntryFilter {
-                    kind: Some(EntryKind::Todo),
+                    kind: Some(EntryKind::Task),
                     principal_match: vec![PrincipalTag::Status("blocked".to_string())],
                     ..Default::default()
                 },
@@ -129,7 +129,7 @@ async fn todo_block_then_unblock() {
             METHOD_LIST,
             &ListRequest {
                 filter: EntryFilter {
-                    kind: Some(EntryKind::Todo),
+                    kind: Some(EntryKind::Task),
                     principal_match: vec![PrincipalTag::Status("open".to_string())],
                     ..Default::default()
                 },
@@ -235,7 +235,7 @@ async fn done_is_idempotent() {
             METHOD_LIST,
             &ListRequest {
                 filter: EntryFilter {
-                    kind: Some(EntryKind::Todo),
+                    kind: Some(EntryKind::Task),
                     principal_match: vec![PrincipalTag::Status("done".to_string())],
                     ..Default::default()
                 },

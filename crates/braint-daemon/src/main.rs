@@ -2,6 +2,7 @@ use braint_core::Clock;
 use braint_daemon::{
     config::{DaemonConfig, load_or_create_device_id},
     plugin::PluginManager,
+    scheduler,
     server::{self, state::DaemonState},
     storage::Storage,
 };
@@ -40,5 +41,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = ListenerOptions::new().name(name).create_tokio()?;
 
     tracing::info!("daemon listening on {:?}", config.socket_path);
+
+    // Spawn the recurring task scheduler in the background.
+    tokio::spawn(scheduler::run(state.clone()));
+
     server::run(listener, state).await
 }
