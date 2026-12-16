@@ -1,487 +1,309 @@
-# Architecture — braint
+# braint — Architecture Proposal (0.2)
 
-## Guiding Principles
+This document is the technical blueprint for `braint` 0.2: a clean Rust (Edition 2024) architecture built around a `tokio` + `axum` host daemon, a standalone sync-ready SQLite layer (`braint-storage`), pure-Rust HLC op-log sync (`braint-sync`), embedded MCP (`rmcp`), pluggable Document Providers (local FS / S3), host subprocess plugins, and multi-platform clients (`ratatui` + `Dioxus`).
 
-1. **A module is a unit of cohesion.** One file = one responsibility.
-2. **Dependency direction is strict.** Inner layers (`core`, `storage`) do not know outer layers (`server`, `CLI`, `TUI`). `daemon` is the adapter layer.
-3. **Errors are structured and typed.** `thiserror` in libraries; `anyhow` in binaries only.
-4. **Pure logic is sync and testable without tokio.** If a function needs `async`, question whether it belongs in `core`.
-5. **Performance by design.** Borrow over clone; zero-copy where natural.
-6. **Public API is minimal.** Internal modules stay `pub(crate)`.
+---
 
-## Tech Stack
+## 1. Guiding Principles
 
-| Layer | Choice |
-|-------|--------|
-| Language | Rust (edition 2021) |
-| Runtime | tokio |
-| IPC | JSON-RPC 2.0 over `interprocess` local sockets (UDS Linux/macOS, Named Pipe Windows) |
-| Framing | 4-byte big-endian length prefix |
-| Database | rusqlite (bundled), WAL mode |
-| CLI output | Human default; `--json` → NDJSON |
-| TUI | ratatui + crossterm + tachyonfx |
-| MCP | rmcp (Streamable HTTP, embedded in daemon) |
-| File watch | notify |
-| Config | TOML in XDG config dir |
+1. **Strict dependency direction.** Inner crates (`proto`, `core`, `storage`, `sync`) know nothing about `axum`, `ratatui`, `Dioxus`, or subprocess plugins.
+2. **Pure synchronous domain logic.** `braint-core` has zero `tokio`, zero SQLite, and zero network I/O.
+3. **One authoritative sync model.** Core structured state syncs via one pure-Rust HLC op-log in SQLite (no `cr-sqlite` C-extension pain, no dual SQLite+Syncthing split-brain). Heavy files live in pluggable Document Providers.
+4. **Sync-ready schema from Migration `001`.** Packed `AtomicU64` HLCs, tombstones, normalized Add-Wins tags, canonical directional links, and transactional `sync_ops` are built in from the start.
+5. **Typed API first.** CLI, TUI, Dioxus, and MCP use typed request/response endpoints — never flatten structured UI actions back into fake text strings for re-parsing. Verb parsing is reserved for human shorthand input.
+6. **Clear Host vs. Mobile boundary.** Desktop/laptop/homelab run `braintd` (HTTP/WS, MCP, plugins, jobs). Mobile embeds `braint-core` + `braint-storage` + `braint-sync` in-process for offline use and foreground sync — no mobile background daemon, no mobile plugins.
+7. **Structured errors.** `thiserror` in every library crate; `anyhow` only at binary entrypoints.
 
-## Crate Layout
+---
 
-Every crate follows:
+## 2. System Topology
 
+All devices hold a full local SQLite database of core entries. There is no mandatory master; a homelab optionally acts as an **always-on peer** for scheduled jobs, heavy plugins, AI automations, and reliable sync rendezvous.
+
+```text
+┌──────────────────────────────┐        HTTP/WS Sync        ┌──────────────────────────────┐
+│   Laptop / Desktop           │◄──── (LAN / Tailscale) ───►│   Homelab (Always-On Peer)   │
+│   braintd (tokio + axum)     │                            │   braintd (tokio + axum)     │
+│   ├─ /api/v1 (REST + WS)     │                            │   ├─ /api/v1 (REST + WS)     │
+│   ├─ /mcp (rmcp HTTP)        │                            │   ├─ /mcp (rmcp HTTP)        │
+│   ├─ /sync/v1 (Peer op-log)  │                            │   ├─ /sync/v1 (Peer op-log)  │
+│   ├─ braint-storage (SQLite) │                            │   ├─ braint-storage (SQLite) │
+│   ├─ Plugins (stdio JSONRPC) │                            │   ├─ Plugins & Jobs          │
+│   └─ Doc Providers (FS / S3) │                            │   └─ Doc Providers (FS / S3) │
+└───────▲──────────────▲───────┘                            └──────────────▲───────────────┘
+        │              │                                                   │
+   CLI / TUI       Dioxus App                                    Direct P2P Sync to
+   (ratatui)    (Desktop / Web)                                  ANY reachable peer
+        │                                                                  │
+        └──────────────────────┐                    ┌──────────────────────┘
+                               ▼                    ▼
+                     ┌────────────────────────────────────────┐
+                     │        Mobile App (Dioxus)             │
+                     │  Embedded: braint-core + braint-storage│
+                     │            + braint-sync (SQLite)      │
+                     │  • Full offline read/write             │
+                     │  • Foreground sync on open / refresh   │
+                     │  • No daemon, no subprocess plugins    │
+                     └────────────────────────────────────────┘
 ```
-crates/braint-{name}/
+
+### Offline Availability Semantics
+* **Homelab online:** Phone and laptop sync asynchronously through the homelab even if never online simultaneously.
+* **Homelab offline:** Laptop and phone continue working offline and sync **directly** whenever both are reachable on LAN or Tailscale.
+* **Both homelab down AND laptop asleep:** Direct P2P requires at least one online peer. Because the sync protocol exchanges self-contained op batches, an optional encrypted S3 op-mailbox transport can be added later if asynchronous no-homelab relay is ever needed.
+
+---
+
+## 3. Tech Stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| **Language** | Rust (Edition 2024, resolver 3) | Shared across daemon, CLI/TUI, sync, and GUI |
+| **Async Runtime** | `tokio` | Servers, timers, subprocess plugin supervision |
+| **HTTP / WS Server** | `axum` | Lean & composable (no `loco-rs`/ORM weight); serves REST, WS, MCP, Sync, Webhooks |
+| **MCP Server** | `rmcp` (Streamable HTTP on `/mcp`) | Native client support for Antigravity, Claude Desktop, voice & coding agents |
+| **Storage** | `rusqlite` (bundled SQLite, WAL + FTS5) | Zero system dependencies; compiles cleanly to Linux, macOS, Windows, Android, iOS |
+| **Sync** | Pure-Rust HLC Op-Log (`braint-sync`) | No C-extension packaging issues; deterministic LWW + Add-Wins OR-Set merges |
+| **CLI & TUI** | `clap` + `ratatui` + `crossterm` | One-shot CLI (`--json` NDJSON) + redesigned terminal dashboard |
+| **Desktop / Web / Mobile** | `Dioxus` | Single Rust UI codebase; Mobile embeds storage+sync directly |
+| **Plugins** | Subprocesses (length-prefixed JSON-RPC 2.0 over stdio) | Host-only, crash-isolated, `--manifest` introspection |
+| **Document Backends** | `DocumentProvider` trait (`local_fs` + `object_store`/S3) | Local Markdown folders with `notify` watcher + S3/MinIO/R2 |
+| **Config** | TOML in XDG config directory | Per-device settings (peers, doc providers, plugins, keybinds) |
+
+---
+
+## 4. Workspace Crate Layout
+
+```text
+braint/
 ├── Cargo.toml
-├── src/
-│   ├── lib.rs          # Minimal: re-exports, doc root
-│   ├── error.rs        # ONE error enum (thiserror)
-│   └── {domain}/       # One directory per major concern
-└── tests/
-    ├── common/mod.rs   # Shared test helpers
-    └── {feature}_test.rs
+├── docs/
+│   ├── IDEA.md
+│   ├── PRODUCT.md
+│   ├── ARCHITECTURE.md
+│   └── PLAN.md
+└── crates/
+    ├── braint-proto/         # Wire DTOs, IDs, Hlc, SyncOp, PluginManifest, shared framing (no I/O)
+    ├── braint-core/          # Pure domain logic: HlcClock, verb parser, CRDT merge, filters, recurrence
+    ├── braint-storage/       # SQLite schema, migrations, FTS5, writer actor thread, op-log queries
+    ├── braint-sync/          # Peer watermarks, push/pull op exchange, deterministic op application
+    ├── braint-api/           # Typed async HTTP/WS client for CLI, TUI, Desktop/Web Dioxus
+    ├── braint-daemon/        # Host binary (braintd): Axum, MCP, plugin host, scheduler, doc providers
+    ├── braint-plugin-sdk/    # Builder SDK for subprocess plugins (reuses braint-proto framing)
+    ├── braint-cli/           # Terminal binary (braint): simplified CLI + redesigned ratatui TUI
+    └── braint-app/           # Dioxus GUI (Desktop/Web via braint-api; Mobile via embedded storage+sync)
 ```
 
-Rules:
+### Dependency Direction
+* `braint-proto` → *(zero internal deps)*
+* `braint-core` → `braint-proto`
+* `braint-storage` → `braint-proto`, `braint-core`
+* `braint-sync` → `braint-proto`, `braint-core`, `braint-storage`
+* `braint-api` → `braint-proto`
+* `braint-plugin-sdk` → `braint-proto`
+* `braint-daemon` → `braint-proto`, `braint-core`, `braint-storage`, `braint-sync`
+* `braint-cli` → `braint-proto`, `braint-core`, `braint-api`
+* `braint-app` → `braint-proto`, `braint-core`, `braint-api` *(desktop/web)* + `braint-storage`, `braint-sync` *(mobile feature)*
 
-- `lib.rs` is a table of contents, not a junk drawer.
-- `error.rs` at crate root. All submodules return `crate::error::Result<T>`.
-- Unit tests in same file (`#[cfg(test)] mod tests`).
-- Integration tests in `tests/`.
+---
 
-### braint-proto — The contract layer
+## 5. Core Data Model & Storage (`braint-storage`)
 
-Everything that crosses a crate boundary. No logic, no I/O, no async.
+### 5.1 Hybrid Logical Clock (`braint-core::clock`)
+* **Format:** Packed `u64` — upper **48 bits** UTC-0 Unix epoch milliseconds (`SystemTime::now()`), lower **16 bits** logical counter.
+* **Timezone independence:** Because Unix epoch milliseconds are always UTC-0 across every OS, devices in different timezones compare HLCs directly with zero offset math. Local timezones are applied only when formatting timestamps for display and when evaluating floating calendar dates (`YYYY-MM-DD` for `when:today`, `due:`, and `repeat:`) using the user's configured timezone.
+* **Lock-free state:** Stored in a single `AtomicU64` updated via a `compare_exchange` loop.
+* **Two operations:**
+  * `now() -> Hlc`: advances physical ms (or increments counter if physical clock did not move forward / stepped backward).
+  * `receive(remote: Hlc) -> Result<Hlc>`: merges remote HLC so local causal events are strictly greater than observed remote events. Enforces a max future-drift sanity guard (e.g., `60s`) so a severely misconfigured device clock cannot poison the cluster.
+* **Total ordering:** Compare `(hlc, device_id)` lexicographically.
 
-```
-src/
-├── lib.rs      # Re-export all submodules; version constant
-├── entry.rs    # Entry, EntryId, EntryKind, HLC, DeviceId, Source, TagSet
-├── jsonrpc.rs  # JsonRpcRequest, JsonRpcResponse, JsonRpcError
-└── method.rs   # Method constants + request/response types per method
-```
+### 5.2 SQLite Schema (`0001_init.sql`)
 
-Rules:
+```sql
+-- Core lightweight entries: idea | task | note
+CREATE TABLE entries (
+    id          BLOB PRIMARY KEY,            -- 16-byte UUIDv7
+    kind        TEXT NOT NULL,               -- 'idea' | 'task' | 'note'
+    title       TEXT NOT NULL,               -- Short primary line (fast list rendering)
+    body        TEXT NOT NULL DEFAULT '',    -- Optional extra details
+    status      TEXT,                        -- Task only: open|doing|blocked|done|cancelled
+    created_hlc INTEGER NOT NULL,
+    updated_hlc INTEGER NOT NULL,
+    deleted_hlc INTEGER,                     -- Soft-delete tombstone (NULL = active)
+    field_hlcs  TEXT NOT NULL DEFAULT '{}'   -- Per-field (hlc, device_id) for LWW merges
+);
 
-- All types derive `Serialize + Deserialize`.
-- Newtypes over primitives (`EntryId(Uuid)`, `DeviceId(Uuid)`) prevent accidental mixing.
+-- Normalized tags (Add-Wins OR-Set; includes project:<name>, when:*, due:*, repeat:*, #free)
+CREATE TABLE entry_tags (
+    entry_id    BLOB NOT NULL REFERENCES entries(id),
+    tag         TEXT NOT NULL,
+    added_hlc   INTEGER NOT NULL,
+    removed_hlc INTEGER,                     -- Active iff removed_hlc IS NULL OR added_hlc > removed_hlc
+    PRIMARY KEY (entry_id, tag)
+);
+CREATE INDEX idx_entry_tags_active ON entry_tags(tag) WHERE removed_hlc IS NULL;
 
-### braint-core — The domain layer
+-- Directional links (store canonical direction only; derive inverses on read)
+CREATE TABLE entry_links (
+    from_id     BLOB NOT NULL,               -- EntryId or DocumentRefId
+    to_id       BLOB NOT NULL,               -- EntryId or DocumentRefId
+    link_type   TEXT NOT NULL,               -- 'parent_of' | 'blocks' | 'relates_to'
+    added_hlc   INTEGER NOT NULL,
+    removed_hlc INTEGER,
+    PRIMARY KEY (from_id, to_id, link_type)
+);
+CREATE INDEX idx_entry_links_to ON entry_links(to_id) WHERE removed_hlc IS NULL;
 
-Pure business logic. No SQLite, no sockets, no tokio.
+-- Lightweight references to documents stored in pluggable Document Providers
+CREATE TABLE document_refs (
+    id           BLOB PRIMARY KEY,           -- 16-byte UUIDv7
+    provider     TEXT NOT NULL,              -- 'local_fs' | 's3' | plugin id
+    uri          TEXT NOT NULL,              -- Provider-relative path or s3 key
+    title        TEXT NOT NULL,
+    mime_type    TEXT NOT NULL DEFAULT 'text/markdown',
+    content_hash TEXT,                       -- SHA-256 of last indexed bytes
+    summary      TEXT NOT NULL DEFAULT '',   -- Optional snippet for FTS / mobile preview
+    updated_hlc  INTEGER NOT NULL,
+    deleted_hlc  INTEGER
+);
 
-```
-src/
-├── lib.rs          # Re-export submodules
-├── error.rs        # CoreError (ParseError, ValidationError, ...)
-├── parse/
-│   ├── mod.rs      # parse_ingest, parse_verb re-exports
-│   └── verb.rs     # Verb grammar parser
-├── clock.rs        # HLC generation, device ID handling
-├── filter.rs       # focus_filter, query builders
-└── view.rs         # Read-only views over Entry (TaskView, ...)
-```
+-- Append-only immutable sync op-log
+CREATE TABLE sync_ops (
+    op_id        BLOB PRIMARY KEY,           -- UUIDv7
+    device_id    BLOB NOT NULL,              -- Origin device UUID
+    hlc          INTEGER NOT NULL,
+    entity_type  TEXT NOT NULL,              -- 'entry' | 'tag' | 'link' | 'doc_ref'
+    entity_id    BLOB NOT NULL,
+    op_kind      TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX idx_sync_ops_device_hlc ON sync_ops(device_id, hlc);
 
-Rules:
+-- Known sync peers and watermarks
+CREATE TABLE sync_peers (
+    device_id       BLOB PRIMARY KEY,
+    name            TEXT NOT NULL,
+    endpoint_url    TEXT,
+    last_pulled_hlc INTEGER NOT NULL DEFAULT 0,
+    last_seen_ms    INTEGER
+);
 
-- Every public function is pure or a method on a small struct with explicit state (`Clock`).
-- `Clock` is the only mutable state; uses `AtomicU32`, not `Mutex`.
-- No `String` allocations in hot paths; parser works on `&str` slices.
+-- Append-only activity history (strictly separate from entries; survives deletes)
+CREATE TABLE activity_log (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_ms       INTEGER NOT NULL,
+    device_id   BLOB NOT NULL,
+    actor       TEXT NOT NULL,               -- 'cli' | 'tui' | 'app' | 'mcp:<client>' | 'plugin:<name>' | 'scheduler'
+    change_type TEXT NOT NULL,
+    entity_id   BLOB NOT NULL,
+    summary     TEXT NOT NULL
+);
 
-### braint-client — The IPC client layer
+-- Local recurring scheduler watermark (per-template last spawn date YYYY-MM-DD)
+CREATE TABLE scheduler_state (
+    template_id     BLOB PRIMARY KEY,
+    last_spawn_date TEXT NOT NULL
+);
 
-Connect to daemon, send requests, receive responses. Framing + connection lifecycle.
-
-```
-src/
-├── lib.rs      # Re-export Client, framing
-├── error.rs    # ClientError (Io, Serde, DaemonUnreachable, ...)
-├── framing.rs  # Length-prefixed JSON (write_frame, read_frame)
-└── client.rs   # Client struct: connect, send_request, close
-```
-
-Rules:
-
-- `Client` owns the `LocalSocketStream`. Drop = close.
-- `send` is generic over request/response types, bounded by `Serialize`/`DeserializeOwned`.
-- No `anyhow`. Structured errors so CLI can choose exit codes.
-
-### braint-daemon — The adapter / runtime layer
-
-Owns async runtime, socket, SQLite, and wiring between them.
-
-```
-src/
-├── lib.rs              # Re-export public API for tests
-├── main.rs             # < 50 lines: init tracing, build deps, call daemon::run()
-├── error.rs            # DaemonError (Storage, Io, JsonRpc, ...)
-├── config.rs           # DaemonConfig, socket path, db path
-├── server/
-│   ├── mod.rs          # run(listener, state) → accept loop
-│   ├── connection.rs   # One connection: read frame → dispatch → write frame
-│   └── state.rs        # Shared daemon state: Arc<RwLock<...>> or channels
-├── handler/
-│   ├── mod.rs          # Dispatch table: method name → handler fn
-│   ├── ingest.rs       # handle_ingest: core::parse + storage::save
-│   ├── confirm.rs      # handle_confirm, handle_cancel
-│   ├── mutate.rs       # Lifecycle mutations (done, cancel, block, unblock)
-│   ├── crud.rs         # view, update, delete, tag, untag
-│   └── subscribe.rs    # Subscription registration, notification forwarding
-├── storage/
-│   ├── mod.rs          # Storage struct, public API
-│   ├── connection.rs   # Connection management, WAL, pragmas
-│   ├── migrations/     # .sql files, table-driven runner
-│   ├── entry.rs        # Entry CRUD: save, get, list, update, delete
-│   ├── query.rs        # Query builders, filter application
-│   └── activity.rs     # Activity log: record_activity, list_activity
-└── plugin/
-    ├── mod.rs          # Plugin manager
-    ├── lifecycle.rs    # Spawn, crash detection, restart, shutdown
-    └── router.rs       # Verb routing to plugins
-```
-
-Rules:
-
-- `server::connection` is the ONLY place that knows about framing.
-- `handler::mod.rs` is a pure dispatch table. No business logic.
-- `storage` is the ONLY place that knows about `rusqlite`.
-- Shared state uses `tokio::sync::RwLock` or `mpsc` channels. Never `std::sync::Mutex` in async code.
-- Every write goes through a single path so WAL mode assumptions hold.
-
-### braint-cli — The user-facing binary
-
-Parse CLI args, invoke client, print output, launch TUI.
-
-```
-src/
-├── main.rs             # Arg parsing, CLI/TUI mode gate, dispatch
-├── error.rs            # CliError
-├── args.rs             # Clap derive structs
-├── commands/
-│   ├── mod.rs          # dispatch(cmd) → Result<()>
-│   ├── ingest.rs
-│   ├── confirm.rs
-│   └── list.rs
-├── output.rs           # Human formatter vs NDJSON formatter
-└── tui/
-    ├── mod.rs          # Bootstrap, panic hook, event loop
-    ├── app.rs          # App state: panels, focus, mode, theme
-    ├── event_loop.rs   # tokio::select! on crossterm + notifications
-    ├── theme.rs        # Theme struct, presets, color helpers
-    ├── panels/         # Panel state modules
-    │   ├── mod.rs
-    │   ├── scratch.rs
-    │   └── activity.rs
-    └── widgets/        # Reusable ratatui components
-        └── header.rs
+-- Full-text search index across active entries & document references
+CREATE VIRTUAL TABLE search_fts USING fts5(
+    entity_id UNINDEXED,
+    entity_type UNINDEXED,
+    title,
+    body
+);
 ```
 
-Rules:
+### 5.3 Writer Actor & Transactional Atomicity
+* **Dedicated Writer Thread:** `braint-storage` owns one OS thread holding the writable `rusqlite::Connection` and prepared statements, exposed via an async `StorageHandle` (`mpsc` command channel + `oneshot` replies). No `tokio::sync::Mutex` over blocking SQLite calls.
+* **Read Pool:** WAL-mode read-only connections serve concurrent queries cleanly.
+* **Single-Transaction Mutations:** Every local mutation commits `state table + search_fts + activity_log + sync_ops` atomically in one transaction.
+* **Short-ID Prefix Resolution:** `resolve_entry_id(prefix)` queries active UUIDs by hex prefix (rejecting ambiguous prefixes cleanly) so CLI users can pass `a1b2c3`.
 
-- `main.rs` decides "CLI mode or TUI mode?" then delegates.
-- `commands/` handlers return `Result<()>` and print via `output.rs`.
-- `output.rs` owns the `--json` flag.
-- TUI cleanup: panic hook restores terminal; `Drop` impl on `App` cleans up on exit.
+---
 
-### braint-plugin-sdk — The plugin author layer
-
-Everything a plugin author needs. Subprocess plumbing, manifest generation, builder API.
-
-```
-src/
-├── lib.rs          # Plugin struct, dispatch loop, --manifest handling
-├── error.rs        # PluginSdkError
-└── transport.rs    # JSON-RPC over stdio framing
-```
-
-Rules:
-
-- Shares framing logic with `client` (copy, don't depend — plugins shouldn't depend on client crate).
-- Builder API: `Plugin::new("name", "0.1.0").verb("verb_name", "description", takes_entry_id, handler).run()`
-- `--manifest` flag built-in: if argv contains `--manifest`, print manifest JSON and exit before user code runs.
-- No proc macros. Manifest is built at runtime from the `Plugin` builder calls.
-
-## Naming Conventions
-
-| Thing | Rule | Example |
-|-------|------|---------|
-| Crate | `braint-{name}` | `braint-daemon` |
-| Binary | `braintd` (daemon), `braint` (cli) | — |
-| Module file | `snake_case.rs` | `entry.rs`, `jsonrpc.rs` |
-| Struct | `PascalCase` | `JsonRpcRequest` |
-| Function | `snake_case`, verb-first | `parse_ingest`, `save_entry` |
-| Error enum | `{Crate}Error` | `CoreError`, `DaemonError` |
-| Result alias | `Result<T>` | `pub type Result<T> = std::result::Result<T, CoreError>` |
-| Newtype | `PascalCase`, wraps in tuple | `EntryId(Uuid)`, `DeviceId(Uuid)` |
-| Constants | `SCREAMING_SNAKE_CASE` | `METHOD_INGEST`, `DEFAULT_TTL_SECS` |
-| JSON-RPC methods | `snake_case` | `ingest`, `confirm`, `tasks.list` |
-
-## Error Handling Strategy
-
-### Library crates
-
-Use `thiserror`. Every variant carries context. No `.unwrap()` or `.expect()` except for truly impossible invariants (documented with `// SAFETY:`).
+## 6. Document Provider Architecture
 
 ```rust
-#[derive(Error, Debug)]
-pub enum CoreError {
-    #[error("parse error: {0}")]
-    Parse(String),
-    #[error("invalid verb: {0}")]
-    InvalidVerb(String),
-}
-pub type Result<T> = std::result::Result<T, CoreError>;
-```
-
-### Binary crates
-
-Use `anyhow` at the top level for ergonomics, but convert library errors explicitly:
-
-```rust
-fn main() -> anyhow::Result<()> {
-    let entry = core::parse_ingest("...")
-        .map_err(|e| anyhow::anyhow!("failed to parse: {e}"))?;
-    // ...
+#[async_trait]
+pub trait DocumentProvider: Send + Sync {
+    fn id(&self) -> &str;
+    async fn put(&self, uri: &str, bytes: &[u8], mime: &str) -> Result<DocumentMeta>;
+    async fn get(&self, uri: &str) -> Result<Vec<u8>>;
+    async fn delete(&self, uri: &str) -> Result<()>;
+    async fn list(&self, prefix: &str) -> Result<Vec<DocumentMeta>>;
 }
 ```
 
-### The `daemon` crate is both lib and bin
+### Multiple Providers & Routing
+A single daemon can register **multiple Document Providers simultaneously** (since every `document_refs` row records its own `provider` ID). Config rules route files automatically — for example, `*.md` to `local_fs` and `image/*` or `video/*` to `s3` (with explicit `--provider` override when needed). Implementation starts with one provider (`local_fs`) behind the `DocumentProvider` trait, then plugs in `s3` without schema or API changes.
 
-- `src/lib.rs` exports `error::DaemonError` (thiserror) for tests and other crates.
-- `src/main.rs` uses `anyhow` and maps `DaemonError` at the boundary.
+* **`local_fs` provider:** Reads/writes files under a configured root (e.g., `~/braint-docs/`). A debounced `notify` watcher refreshes `content_hash`, `summary`, and `search_fts` when files are edited in `nvim`, VS Code, or Obsidian.
+* **`s3` provider:** Uses `object_store` (compatible with self-hosted MinIO on homelab, Cloudflare R2, AWS S3). Ideal for media (images/videos) and seamless cross-device/mobile document access without running a separate folder sync tool.
+* **Plugin providers:** Subprocess plugins can declare document provider capabilities for custom backends later.
 
-## Async Boundaries
+---
 
-| Layer | Async? | Rule |
-|-------|--------|------|
-| `proto` | No | Types only |
-| `core` | No | Pure functions. `Clock` uses `AtomicU32` |
-| `storage` | No | `rusqlite::Connection` is sync. Called from async via `spawn_blocking` if slow |
-| `client` | Yes | `tokio::io::AsyncWriteExt`, `AsyncReadExt` |
-| `daemon::server` | Yes | `tokio::net`, `tokio::signal` |
-| `daemon::handler` | No | Receives deserialized structs, returns result. Sync fn called from async context |
-| `daemon::storage` | No | Same as `storage` module |
-| `cli::commands` | Yes | `tokio::main`, async client calls |
-| `cli::tui` | Yes | `tokio::select!` on crossterm events + client notifications |
+## 7. Multi-Device Sync Protocol (`braint-sync`)
 
-## Concurrency Model
+### When Sync Runs (Hybrid Trigger Model)
+Sync is automatic on every change — combining instant push when online with durable catch-up after offline periods:
+1. **Live Push (on local commit):** Whenever a local transaction appends to `sync_ops`, `braintd` pushes the new ops (debounced ~200ms) over persistent WebSockets (`/sync/v1/stream`) to all currently connected peers.
+2. **Offline Resilience:** If a peer is unreachable, nothing is lost and no per-message retry queue is needed — the `sync_ops` table *is* the durable log. The peer is marked offline and retried with exponential backoff (`5s → 15s → 30s → 60s`).
+3. **Catch-up on Connect / Startup / Mobile Open:** Whenever a daemon starts, a peer reconnects, or the mobile app opens in the foreground, it connects to reachable peers (homelab first, fallback to laptop/desktop), exchanges vector watermarks, pulls all missed ops in one batch, and pushes unseen local ops.
+4. **Periodic Safety Reconcile:** Every 5–10 minutes, daemons perform a lightweight watermark check in case a WebSocket silently dropped on flaky Wi-Fi/Tailscale.
 
-- `core` is stateless. Multiple daemon tasks can call it in parallel with zero contention.
-- `Clock` uses `AtomicU32` — lock-free and safe across threads.
-- Shared mutable resources (`rusqlite::Connection`, subscription state, pending confirmations) live in `daemon`:
-  - Phase 1: one connection at a time, sequential accept loop.
-  - Phase 2+: one task per connection. `Storage` wrapped in `tokio::sync::Mutex` or dedicated writer task so SQLite writes never race.
-- CPU-bound work (parsing, filtering, HLC generation) runs in parallel.
-- I/O-bound work (SQLite, sockets) managed by `tokio` with explicit synchronization only where needed.
+### How Sync Merges
+1. **Vector Watermark Exchange:** Peer A sends `{ origin_device_id -> max_hlc_seen }` to Peer B (`POST /sync/v1/exchange` or persistent WS `/sync/v1/stream`).
+2. **Transitive Pull:** Peer B streams all `sync_ops` where `hlc > watermark[device_id]` across *all* origin devices (so `Mobile ↔ Laptop ↔ Homelab` propagates transitively).
+3. **Deterministic Merge (`braint-core::merge`):**
+   * Scalar entry fields (`title`, `body`, `kind`, `status`): **LWW per field** via `field_hlcs` compared by `(hlc, device_id)` (so concurrent offline edits to different fields on the same task both survive).
+   * Tags & links: **Add-Wins Set** (`added_hlc > removed_hlc`).
+   * Deletes: **Tombstone (`deleted_hlc`)**.
+   * Duplicate `op_id`s are safely ignored (idempotent).
+   * Local `HlcClock::receive(op.hlc)` advances on every applied remote op.
+4. **Push & Broadcast:** Peer A pushes unseen local ops back; newly applied remote ops emit live events to connected UIs (TUI/Dioxus).
+5. **Action Claiming (Mobile → Homelab):** Host plugins/automations that react to synced tasks write a `status:doing` + `claimed_by:<host>` op before running, preventing duplicate execution across multiple hosts.
 
-## Testing Strategy
+---
 
-### Unit tests
+## 8. Daemon HTTP, WebSocket & MCP Surface (`braint-daemon`)
 
-Live in the same file under `#[cfg(test)] mod tests`. Test the public API of the module.
+A single `axum` router serves all interfaces:
 
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn parse_simple_idea() {
-        let entry = parse_ingest("hello", ...);
-        assert_eq!(entry.kind, EntryKind::Idea);
-        assert_eq!(entry.body, "hello");
-    }
-}
-```
+| Route | Protocol | Purpose |
+|---|---|---|
+| `/api/v1/entries` & `/api/v1/entries/:id` | REST JSON | Typed CRUD, status transitions, tag +/- patches, links |
+| `/api/v1/ingest` | REST JSON | Human shorthand verb parser (CLI quick capture / TUI command bar) |
+| `/api/v1/search` | REST JSON | FTS5 + tag/project/kind/status/date queries |
+| `/api/v1/documents/*` | REST JSON / Bytes | Manage `document_refs` and stream bytes via Document Providers |
+| `/api/v1/activity` | REST JSON | Paginated append-only activity history |
+| `/api/v1/events` | WebSocket | Live delta notifications (bounded `1024` channel per subscriber) |
+| `/mcp` | Streamable HTTP (`rmcp`) | AI agents (Antigravity, Claude Desktop) and external voice tools |
+| `/sync/v1/exchange` & `/sync/v1/stream` | HTTP / WebSocket | Peer-to-peer op-log sync |
+| `/webhooks/:plugin` | HTTP POST | Optional inbound plugin triggers |
 
-### Integration tests
+### Security
+* Localhost (`127.0.0.1` / optional UDS) works seamlessly for local CLI/TUI/MCP.
+* LAN / Tailscale bind requires a configured per-device bearer token (never exposed to public internet by default).
 
-Live in `tests/`. Use `common` module for setup helpers.
+---
 
-```rust
-// tests/common/mod.rs
-pub async fn spawn_test_daemon() -> TestHandle { ... }
+## 9. Host Plugins, Scheduler & Event Bus
 
-// tests/ingest_e2e.rs
-use common::spawn_test_daemon;
-#[tokio::test]
-async fn ingest_creates_row() { ... }
-```
+### Subprocess Plugins (Host Daemons Only)
+* Communicates over length-prefixed JSON-RPC 2.0 on stdio (framing shared from `braint-proto`, zero duplication).
+* Self-describes via `<plugin> --manifest` (API version, verbs, subscribed event globs, capabilities, optional document provider).
+* **Daemon-stamped drafts:** Plugins return `PluginAction::CreateEntry(EntryDraft)` or `UpdateEntry(EntryPatch)` — `braintd` always stamps `EntryId`, `DeviceId`, `Hlc`, and `sync_ops` so plugins can never corrupt the sync timeline.
 
-### Test data: builders, not fixtures
+### Resilient Recurring Scheduler
+* Runs **immediately on daemon startup** and on a lightweight periodic tick (e.g., every 5 minutes) — no fragile `secs_until_midnight().single().expect()` DST panic or missed sleep-overnight spawns.
+* Evaluates "today" using the user's configured timezone (so a UTC homelab still spawns at your local midnight).
+* Accurate schedule evaluation (`daily`, `weekdays`, `weekly`, `monthly` by day-of-month, plus cron later) gated by `scheduler_state.last_spawn_date`.
+* **Deterministic spawn IDs:** Each spawned instance uses a deterministic UUIDv5 derived from `(template_id, spawn_date)` so even if two devices spawn the same recurring task while offline, they merge cleanly into a single task on sync.
+* Emits a single transactional commit + activity log + `parent_of` link (fixing the 0.1 double activity logging bug).
 
-```rust
-pub fn an_entry() -> EntryBuilder { ... }
-let entry = an_entry().with_body("explore CRDTs").build();
-```
-
-## Plugin Model
-
-- **Subprocesses** speaking JSON-RPC over stdio. Isolation, language-agnostic, hot-reload possible.
-- **Manifest via `--manifest` flag:** daemon invokes plugin with `--manifest`, plugin prints JSON to stdout and exits. Manifest can never drift from the binary.
-- **Core features** (creation, lifecycle, query, state, interactive flows) are built into the daemon, not plugins. Core is the product.
-- **Plugins** are optional extensions: crypto, learning, news, ai-router, weather, etc.
-- **Governance:**
-  - Verb name uniqueness across all plugins (enforced)
-  - API version check at load time (enforced)
-  - Event topic namespacing and kind ownership are declared in the manifest but not yet enforced in code (Phase 6+)
-- **One tier:** no distinction between "system" and "external" plugins. Bundled and user plugin directories use the same loader.
-
-### Verb Taxonomy
-
-| Category | Examples | Where |
-|----------|----------|-------|
-| Creation | `idea`, `task`, `note`, `capture` | Core |
-| Lifecycle | `done`, `cancel`, `block`, `unblock` | Core |
-| Universal mutation | `update`, `tag`, `delete` | Core |
-| Query | `find`, `list` | Core |
-| State | `focus`, `unfocus` | Core |
-| Interactive flow | `triage`, `breakdown` | Core |
-| Plugin-namespaced | `crypto price`, `learning topic` | Plugin |
-
-**Ingest dispatcher priority:**
-
-1. Plugin-owned verb → plugin handler
-2. Core lifecycle verb → mutation handler
-3. `kind` is Some (creation verb) → creation handler
-4. Else → `ERR_PARSE "unknown verb"`
-
-## Voice Input
-
-- **External companion tool**, not part of the daemon. Daemon accepts text from any source.
-- **Recommended:** Voxtype (Linux/macOS). Push-to-talk, fully local, multiple STT engines.
-- **Route A — Direct:** Voxtype `post_process_command` pipes transcript to `braint ingest --source voice`. Daemon parses verb from first word. Fast, deterministic, offline.
-- **Route B — LLM-routed:** Voxtype pipes transcript to MCP-aware CLI agent (opencode, claude-code). Agent sees daemon's tools via MCP and chooses which verb to call. Accepts loose phrasing. Requires LLM availability.
-- **Voxtype profiles** map to keybinds. Example: `super+v` → Route A; `super+shift+v` → Route B.
-
-## Subscription Model
-
-- One-way push. No request ID — per JSON-RPC 2.0 notification spec.
-- Two topics:
-  - `Scratch` — `EntryChangeNotification` (full `Entry`) on every create/update/delete
-  - `RecentActivity` — `ActivityNotification` (`seq`, `ts_ms`, `change`, `entry_id`, `kind`, `body_preview`) — survives entry deletion
-- Internal sender: `mpsc::Sender<Vec<u8>>` (pre-serialized bytes). No re-serialization in hot path.
-- Channel capacity: 1024. On `try_send` error, silently drop for that subscriber — slow clients miss events but never block.
-- Connection cleanup: `SubscriptionManager::unregister_connection(connection_id)` removes all subs on disconnect.
-- `DaemonState::commit_change` is the single call site: `record_activity` → `publish` → `publish_activity`. All handlers use this — never call `publish` directly.
-
-## Event Bus (Phase 7+)
-
-In-process pub/sub. Plugins publish on namespaced topics; subscribers receive; hooks fire on patterns.
-
-**Causality metadata on every event:**
-
-- `event_id` — UUIDv7
-- `parent_event_id` — the event that caused this one
-- `origin` — verb invocation or job that started the chain
-- `chain_depth` — incremented per hop
-- `chain_id` — same across all events in one causal chain
-
-**Recursion guards:**
-
-- Hard `chain_depth` cap (e.g., 5). Events beyond cap dropped with logged error.
-- Per-chain idempotency: hook skips re-firing if same `chain_id` handled recently (60s window).
-
-**Delivery:** at-most-once, fire-and-forget. Bounded channels; full channel = drop with warning. Critical paths (action log, sync log) get unbounded channels backed by SQLite.
-
-## Established Patterns (from completed phases)
-
-### TUI
-
-- Layout: `topbar(1) | body(Min) | detail_strip(6) | footer(1)`
-- Body split: left 60% | right 40%; right splits today 50% / activity 50%
-- Left panel: tabbed entry list (`all` / `scratch` / `notes` / `ideas`) with `Tabs` widget
-- Theme: `accent` = active border = statusbar background. No separate `border_active` field.
-- Panels need both initial `list` RPC (snapshot) + subscription (live updates). Subscriptions alone are empty on startup.
-- Search (`/`): client-side body/project substring filter
-- Tag filter (`#`): client-side tag substring filter
-- Global filter (`*`): filters all views simultaneously
-- Detail overlay: `Enter` opens full-screen; `d/c/b` lifecycle; `D` delete confirm; `+` tag add; `-` tag remove; `K` cycle kind; `e` edit body
-
-### Storage
-
-- Tags stored as JSON `TEXT` columns (fast for per-entry reads). Query-by-tag may migrate to join table if needed.
-- Activity log is append-only, separate from `entries` table. Never derive history from `entries` — deletes erase the source.
-- `Storage::save/update/delete` + `Storage::record_activity` are separate calls. No transaction wrapping yet (acceptable at single-user scale; add when batch operations or sync arrive).
-
-### Verb Grammar
-
-- `VerbInvocation.positional: Vec<String>` carries unrecognized header tokens (e.g., `update <id> -- new body`)
-- CRUD verbs: `view`, `update`, `delete`, `tag`, `untag`, `retype`
-- Lifecycle verbs use `invocation.body` (first token) for entry ID. Don't migrate — it works and tests cover it.
-- `PrincipalTag::Kind(String)` added for kind-change intent through existing verb grammar.
-- Phase 5 renames `EntryKind::Todo` → `EntryKind::Task` and the `todo` verb → `task` (Voxtype pronounces "to do" as two words).
-
-### Recurring Tasks (Phase 5+)
-
-- A normal `task` entry carries a `recurring:` principal tag (e.g., `recurring:daily`, `recurring:weekly`, `recurring:weekdays`).
-- A lightweight scheduler job scans for `recurring:*` tags and creates new `task` instances.
-- Each instance is a real entry (trackable individually) linked back to its parent template.
-- Schedule syntax: simple keywords for now (`daily`, `weekly`, `weekdays`). Cron-like syntax may be added later.
-- **May migrate to a dedicated template table** if the tag-based approach becomes unwieldy.
-
-### Category-Based Recurring (Phase 5+)
-
-- User-defined category tags determine how recurring tasks behave: `wellness:`, `habit:`, `routine:`, etc.
-- Categories are **not hardcoded** — the user invents them via tags.
-- The system queries by category to decide when/how to surface: `wellness:` surfaces during focus with `scope:always`; `habit:` is tracked for streaks; `routine:` is time-of-day bound.
-- A category is just a tag prefix that the scheduler and TUI know to query.
-
-### Task Linking (Phase 5+)
-
-- Any entry can link to any other entry via the `entry_links` table: `from_entry_id`, `to_entry_id`, `link_type`.
-- `link_type` values: `relates_to`, `parent_of`, `child_of`, `blocks`, `blocked_by`.
-- Works across all kinds (task ↔ idea, task ↔ note, task ↔ task).
-- Referential integrity on delete (cascade or restrict — TBD during implementation).
-- The TUI detail overlay shows linked entries. Focus view groups tasks with linked notes by project.
-
-### Origin & External ID (Phase 6a+)
-
-- Native entries: `origin:braint` (implicit — absent when created internally).
-- External entries (Fizzy): `origin:fizzy` + `external_id:<fizzy_card_id>` + `source:<board_name>`.
-- The `external_id:` prefix is namespaced per origin plugin (`fizzy:123`, `github:456`).
-- Two-way sync uses `external_id` to map braint entries back to external system records.
-
-### Voice
-
-- Verb normalization strips `.,-_` from first token before matching.
-- Voice commits directly (no pending) as of Phase 3. Pending map still exists for CLI `confirm`/`cancel` commands.
-- `task` is the canonical creation verb (Voxtype transcribes "to do" as two words, not "todo").
-
-### IPC
-
-- Length-prefixed JSON framing: 4-byte big-endian length, then JSON bytes.
-- Multiplexed client: background reader/writer tasks demux frames by `id` field to `oneshot::Sender`, notifications by `subscription_id` to `mpsc::Sender`.
-
-## Performance Guidelines
-
-1. **Borrow over clone.** Functions take `&str` until ownership is truly needed.
-2. **No allocation in framing hot path.** `framing::read_frame` returns `Vec<u8>` because it must; parser works on `&str` without allocating.
-3. **SQLite: prepare once, execute many.** `Storage` holds prepared statements for hot paths.
-4. **TUI: no SQL queries on render.** Panels render from local state; updates from notifications.
-5. **Streaming: bounded channels.** `tokio::sync::mpsc::channel(1024)` for most. Unbounded only for action log.
-
-## Documentation Rules
-
-- Every public type and function has a doc comment.
-- Module-level docs (`//!`) explain the module's responsibility.
-- `// SAFETY:` for every `unsafe` block (should be very few).
-- `// TODO(phase-N):` for deferred work, with phase number.
-- `// NOTE:` for non-obvious invariants.
-- No `.unwrap()` or `.expect()` in library code except for truly impossible invariants.
-
-## Pre-Merge Checklist
-
-Before opening a PR or marking a phase complete, run the same checks CI runs:
-
-```bash
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace -- -D warnings
-cargo fmt -- --check
-```
-
-CI runs on Ubuntu and macOS. If you only develop on one OS, trust that cross-platform issues (path handling, signal semantics, process groups) will be caught on the other.
-
-## Versioning & Evolution
-
-- These conventions apply from Phase 1 onward.
-- When a new pattern is needed, propose it here first, then implement.
-- Breaking a convention allowed if reason documented in `// NOTE:` or brief ADR in `docs/adr/`.
+### In-Process Event Bus
+* Causality headers on every event: `event_id` (UUIDv7), `parent_event_id`, `chain_id`, `chain_depth`, `origin`.
+* Recursion protection: hard `chain_depth` cap (`5`) + 60-second `(hook_id, chain_id)` deduplication window.
