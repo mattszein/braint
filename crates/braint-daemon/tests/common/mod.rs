@@ -1,5 +1,5 @@
 use braint_api::Client;
-use braint_core::Clock;
+use braint_core::HlcClock;
 use braint_daemon::{
     config::DaemonConfig,
     plugin::PluginManager,
@@ -32,7 +32,7 @@ pub async fn spawn_test_daemon_with_plugins(plugin_dirs: Vec<PathBuf>) -> TestDa
 
     let storage = Storage::open(&db_path).unwrap();
     let device_id = DeviceId::generate();
-    let clock = Clock::new(device_id);
+    let clock = HlcClock::new(device_id);
 
     let plugins = PluginManager::load(&plugin_dirs).await.unwrap_or_else(|e| {
         eprintln!("warn: plugin load error: {e}");

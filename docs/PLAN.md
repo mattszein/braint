@@ -40,28 +40,28 @@ Goal: Clean the Cargo workspace and remove 0.1 deadweight before writing 0.2 log
 Goal: Solid, 100%-tested foundation reusable by both host daemons and mobile.
 
 ### `braint-proto`
-- [ ] Replace `HybridLogicalClock { physical_ms, logical, device_id }` with packed `Hlc(u64)` + `DeviceId(Uuid)` + `HlcStamp { hlc: Hlc, device: DeviceId }`.
-- [ ] Redesign `Entry`: add `title` + `body`, drop single `project: Option<ProjectId>` (now `project:` tags), add `status: Option<TaskStatus>`, `deleted_at: Option<Hlc>`, `tags: Vec<String>`.
-- [ ] Restrict `LinkType` to canonical directions only (`ParentOf`, `Blocks`, `RelatesTo`) + helper `LinkDirection` for display (`child_of`, `blocked_by`).
-- [ ] Add `DocumentRef`, `SyncOp`, `SyncOpKind`, `VectorWatermark`, `PluginEntryDraft`, and typed REST/WS request & response DTOs.
+- [x] Replace `HybridLogicalClock { physical_ms, logical, device_id }` with packed `Hlc(u64)` + `DeviceId(Uuid)` + `HlcStamp { hlc: Hlc, device: DeviceId }`.
+- [x] Redesign `Entry`: add `title` + `body`, drop single `project: Option<ProjectId>` (now `project:` tags), add `status: Option<TaskStatus>`, `deleted_at: Option<Hlc>`, `tags: Vec<String>`.
+- [x] Restrict `LinkType` to canonical directions only (`ParentOf`, `Blocks`, `RelatesTo`) + helper `LinkDirection` for display (`child_of`, `blocked_by`).
+- [x] Add `DocumentRef`, `SyncOp`, `SyncOpKind`, `VectorWatermark`, `PluginEntryDraft`, and typed REST/WS request & response DTOs.
 
 ### `braint-core`
-- [ ] Implement real lock-free `HlcClock` using `AtomicU64` (UTC-0 epoch ms + 16-bit counter) with `now()` + `receive(remote)` + 60s max future-drift sanity guard, with unit tests for monotonic advance, same-ms counter increment, backward clock jump, and remote causal merge.
-- [ ] Port and simplify `parse/verb.rs`:
+- [x] Implement real lock-free `HlcClock` using `AtomicU64` (UTC-0 epoch ms + 16-bit counter) with `now()` + `receive(remote)` + 60s max future-drift sanity guard, with unit tests for monotonic advance, same-ms counter increment, backward clock jump, and remote causal merge.
+- [x] Port and simplify `parse/verb.rs`:
   * Drop Voxtype `"to do"` hack and `capture` as separate kind.
   * Support only `idea` *(default)*, `task`, `note` (+ `todo` alias), `done`, `cancel`, `status`, `edit`, `tag`, `rm`, `link`, `unlink`, `focus`.
   * Standardize `repeat:` (replacing `recurring:`).
   * Allow **multiple** `project:` tokens per invocation.
   * Support `+tag` / `-tag` syntax for `tag` and `edit`.
-- [ ] Implement pure `merge::apply_op(...)` engine (LWW per field by `(hlc, device_id)`, Add-Wins tags & links, tombstones).
-- [ ] Implement pure `recurrence::should_spawn(rule, today, last_spawn_date)` handling `daily`, `weekdays`, `weekly`, `monthly` accurately.
+- [x] Implement pure `merge::apply_op(...)` engine (LWW per field by `(hlc, device_id)`, Add-Wins tags & links, tombstones).
+- [x] Implement pure `recurrence::should_spawn(rule, today, last_spawn_date)` handling `daily`, `weekdays`, `weekly`, `monthly` accurately.
 
 ### `braint-storage`
-- [ ] Create standalone `braint-storage` crate with migration `0001_init.sql` (`entries`, `entry_tags`, `entry_links`, `document_refs`, `sync_ops`, `sync_peers`, `activity_log`, `scheduler_state`, `search_fts`).
-- [ ] Build dedicated OS-thread writer actor (`StorageHandle` via `mpsc` + `oneshot`) + WAL read connection pool.
-- [ ] Wrap every local write in **one atomic SQLite transaction** (`state + search_fts + activity_log + sync_ops`).
-- [ ] Implement short-ID hex prefix resolution (`resolve_id_prefix`), FTS5 search + normalized tag/project/date filters, and `list_recurring_templates` via indexed `entry_tags` query (no full-table scan).
-- [ ] Port and expand unit tests (roundtrip, FTS5 search, soft-delete tombstones, tag OR-Set re-add after remove, op-log emission, prefix resolution).
+- [x] Create standalone `braint-storage` crate with migration `0001_init.sql` (`entries`, `entry_tags`, `entry_links`, `document_refs`, `sync_ops`, `sync_peers`, `activity_log`, `scheduler_state`, `search_fts`).
+- [x] Build dedicated OS-thread writer actor (`StorageHandle` via `mpsc` + `oneshot`) + WAL read connection pool.
+- [x] Wrap every local write in **one atomic SQLite transaction** (`state + search_fts + activity_log + sync_ops`).
+- [x] Implement short-ID hex prefix resolution (`resolve_id_prefix`), FTS5 search + normalized tag/project/date filters, and `list_recurring_templates` via indexed `entry_tags` query (no full-table scan).
+- [x] Port and expand unit tests (roundtrip, FTS5 search, soft-delete tombstones, tag OR-Set re-add after remove, op-log emission, prefix resolution).
 
 ---
 

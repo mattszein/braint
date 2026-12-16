@@ -2,10 +2,9 @@
 
 use crate::server::state::DaemonState;
 use braint_proto::{
-    ERR_NOT_FOUND, ERR_STORAGE, JsonRpcError, LinkRequest, LinkResponse, ListLinksRequest,
-    ListLinksResponse, UnlinkRequest, UnlinkResponse,
+    ERR_NOT_FOUND, ERR_STORAGE, EntityId, JsonRpcError, LinkRequest, LinkResponse,
+    ListLinksRequest, ListLinksResponse, UnlinkRequest, UnlinkResponse,
 };
-use std::time::SystemTime;
 
 pub async fn handle_link(
     state: &DaemonState,
@@ -25,16 +24,14 @@ pub async fn handle_link(
         .ok_or_else(|| JsonRpcError::new(ERR_NOT_FOUND, format!("entry not found: {}", req.to)))?;
     drop(storage);
 
-    let created_at_ms = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let added_hlc = state.clock.now();
 
     let lnk = braint_proto::EntryLink {
-        from: req.from,
-        to: req.to,
+        from: EntityId::from(req.from),
+        to: EntityId::from(req.to),
         link_type: req.link_type,
-        created_at_ms,
+        added_hlc,
+        removed_hlc: None,
     };
 
     state

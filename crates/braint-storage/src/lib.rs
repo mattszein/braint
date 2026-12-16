@@ -1,19 +1,16 @@
 //! braint-storage — standalone sync-ready SQLite (WAL + FTS5) storage layer.
 //!
-//! Scaffolded in Phase 0; migrations, writer actor, and op-log persistence are
-//! implemented in Phase 1.
+//! Reusable across host daemons (`braintd`) and offline-first mobile apps.
+//! Owns a dedicated OS writer actor thread and a WAL read-only connection pool.
 
-use braint_core as _;
-use braint_proto as _;
-use thiserror::Error;
+pub mod error;
+pub mod fts;
+pub mod handle;
+pub mod migrations;
+pub mod ops;
+pub mod pool;
+pub mod prefix;
+pub mod queries;
 
-/// Errors returned by the `braint-storage` crate.
-#[derive(Debug, Error)]
-pub enum StorageError {
-    /// Placeholder error variant for unimplemented Phase 1 storage operations.
-    #[error("storage not yet implemented: {0}")]
-    Unimplemented(&'static str),
-}
-
-/// Convenience result alias for `braint-storage`.
-pub type Result<T> = std::result::Result<T, StorageError>;
+pub use error::{Result, StorageError};
+pub use handle::StorageHandle;

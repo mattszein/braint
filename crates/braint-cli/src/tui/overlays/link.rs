@@ -2,7 +2,7 @@
 
 use crate::tui::App;
 use crate::tui::utils::{centered_rect, truncate_str};
-use braint_proto::{Entry, LinkType};
+use braint_proto::{Entry, LinkDirection};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -11,12 +11,12 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-const LINK_TYPES: [LinkType; 5] = [
-    LinkType::RelatesTo,
-    LinkType::ParentOf,
-    LinkType::ChildOf,
-    LinkType::Blocks,
-    LinkType::BlockedBy,
+const LINK_TYPES: [LinkDirection; 5] = [
+    LinkDirection::RelatesTo,
+    LinkDirection::ParentOf,
+    LinkDirection::ChildOf,
+    LinkDirection::Blocks,
+    LinkDirection::BlockedBy,
 ];
 
 pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
@@ -30,12 +30,12 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         .entries
         .iter()
         .filter(|e| Some(e.id) != detail_id)
-        .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
+        .filter(|e| query.is_empty() || e.title.to_lowercase().contains(&query))
         .take(50)
         .collect();
 
     let header = match &app.detail_entry {
-        Some(e) => format!(" Link '{}' to: ", truncate_str(&e.body, 40)),
+        Some(e) => format!(" Link '{}' to: ", truncate_str(&e.title, 40)),
         None => " Link to: ".to_string(),
     };
 
@@ -63,7 +63,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
             };
             lines.push(Line::from(vec![
                 Span::styled(prefix, style),
-                Span::styled(truncate_str(&e.body, w), style),
+                Span::styled(truncate_str(&e.title, w), style),
             ]));
         }
     }

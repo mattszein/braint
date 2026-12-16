@@ -88,9 +88,9 @@ impl Panel for ScratchPanel {
                 3 => matches!(e.kind, EntryKind::Task),
                 _ => true,
             })
-            .filter(|e| query.is_empty() || e.body.to_lowercase().contains(&query))
+            .filter(|e| query.is_empty() || e.title.to_lowercase().contains(&query))
             .filter(|e| entry_matches_tag_filter(e, ctx.tag_filter))
-            .filter(|e| global_f.is_empty() || e.body.to_lowercase().contains(&global_f))
+            .filter(|e| global_f.is_empty() || e.title.to_lowercase().contains(&global_f))
             .collect();
 
         let list_width = area.width as usize;
@@ -121,33 +121,22 @@ impl Panel for ScratchPanel {
 
                 let fixed = 26usize;
                 let body_width = list_width.saturating_sub(fixed);
-                let body_preview = truncate_str(&e.body, body_width);
+                let body_preview = truncate_str(&e.title, body_width);
 
                 let proj = e
-                    .project
-                    .as_ref()
-                    .map(|p| format!(" {}", truncate_str(&p.0, 9)))
+                    .first_project()
+                    .map(|p| format!(" {}", truncate_str(p, 9)))
                     .unwrap_or_default();
-                let ago = theme::time_ago(e.created_at.physical_ms);
+                let ago = theme::time_ago(e.created_hlc.physical_ms());
 
-                let first_tag: Option<Span> = e
-                    .tags
-                    .principal
-                    .first()
-                    .map(|t| {
-                        Span::styled(
-                            format!(" {}:{} ", t.prefix(), t.value()),
-                            Style::default().bg(theme_secondary).fg(Color::Black),
-                        )
-                    })
-                    .or_else(|| {
-                        e.tags.free.first().map(|f| {
-                            Span::styled(
-                                format!(" #{f} "),
-                                Style::default().bg(Color::DarkGray).fg(Color::White),
-                            )
-                        })
-                    });
+                let first_tag: Option<Span> = e.tags.first().map(|t| {
+                    let style = if t.contains(':') {
+                        Style::default().bg(theme_secondary).fg(Color::Black)
+                    } else {
+                        Style::default().bg(Color::DarkGray).fg(Color::White)
+                    };
+                    Span::styled(format!(" {t} "), style)
+                });
 
                 let mut spans = vec![
                     Span::raw(" "),

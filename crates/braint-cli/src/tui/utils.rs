@@ -1,19 +1,8 @@
-use braint_proto::{Entry, PrincipalTag};
+use braint_proto::{Entry, TaskStatus};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 pub fn entry_status(entry: &Entry) -> &str {
-    entry
-        .tags
-        .principal
-        .iter()
-        .find_map(|t| {
-            if let PrincipalTag::Status(s) = t {
-                Some(s.as_str())
-            } else {
-                None
-            }
-        })
-        .unwrap_or("open")
+    entry.status.unwrap_or(TaskStatus::Open).as_str()
 }
 
 pub fn entry_matches_tag_filter(entry: &Entry, filter: &str) -> bool {
@@ -21,13 +10,7 @@ pub fn entry_matches_tag_filter(entry: &Entry, filter: &str) -> bool {
         return true;
     }
     let lower = filter.to_lowercase();
-    entry.tags.principal.iter().any(|t| {
-        format!("{}:{}", t.prefix(), t.value())
-            .to_lowercase()
-            .contains(&lower)
-    }) || entry.tags.free.iter().any(|f| {
-        format!("#{f}").to_lowercase().contains(&lower) || f.to_lowercase().contains(&lower)
-    })
+    entry.tags.iter().any(|t| t.to_lowercase().contains(&lower))
 }
 
 pub fn truncate_str(s: &str, max: usize) -> String {

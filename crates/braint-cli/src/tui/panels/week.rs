@@ -1,6 +1,6 @@
 //! Week panel — 7-column view (Mon–Sun) for task scheduling with actual calendar dates.
 
-use braint_proto::{Entry, EntryChange, EntryKind, PrincipalTag};
+use braint_proto::{Entry, EntryChange, EntryKind};
 use chrono::{Datelike, Local, NaiveDate, Weekday};
 use ratatui::{
     Frame,
@@ -174,17 +174,12 @@ impl WeekPanel {
     }
 
     fn when_col(&self, entry: &Entry, dates: &[String; 7]) -> Option<usize> {
-        entry.tags.principal.iter().find_map(|t| {
-            if let PrincipalTag::When(w) = t {
-                if w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()) {
-                    date_col_index(w, dates)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        })
+        let w = entry.tag_value("when")?;
+        if w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()) {
+            date_col_index(w, dates)
+        } else {
+            None
+        }
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
@@ -315,7 +310,7 @@ impl Panel for WeekPanel {
                     ListItem::new(Line::from(vec![
                         Span::styled(glyph, Style::default().fg(glyph_color)),
                         Span::raw(" "),
-                        Span::raw(truncate_str(&e.body, body_width)),
+                        Span::raw(truncate_str(&e.title, body_width)),
                     ]))
                 })
                 .collect();
@@ -338,46 +333,35 @@ impl Panel for WeekPanel {
 
 fn position_of(entry: &Entry) -> i64 {
     entry
-        .tags
-        .free
-        .iter()
-        .find_map(|f| {
-            f.strip_prefix("position:")
-                .and_then(|n| n.parse::<i64>().ok())
-        })
+        .tag_value("position")
+        .and_then(|n| n.parse::<i64>().ok())
         .unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braint_proto::{DeviceId, EntryId, HybridLogicalClock, TagSet};
+    use braint_proto::{EntryId, Hlc};
 
     fn make_task(when: Option<&str>, position: Option<i64>) -> Entry {
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
-        let mut principal = Vec::new();
+        let hlc = Hlc::pack(1, 0);
+        let mut tags = Vec::new();
         if let Some(w) = when {
-            principal.push(PrincipalTag::When(w.to_string()));
+            tags.push(format!("when:{w}"));
         }
-        let mut free = Vec::new();
         if let Some(p) = position {
-            free.push(format!("position:{p}"));
+            tags.push(format!("position:{p}"));
         }
         Entry {
             id: EntryId::generate(),
             kind: EntryKind::Task,
-            body: "task".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: TagSet { principal, free },
+            title: "task".to_string(),
+            body: String::new(),
+            status: None,
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags,
         }
     }
 
@@ -408,15 +392,15 @@ mod tests {
         let mut panel = WeekPanel::new();
         let dates = panel.dates();
         let mut mon = make_task(Some(&dates[0]), None);
-        mon.body = "mon task".to_string();
+        mon.title = "mon task".to_string();
         let mut wed = make_task(Some(&dates[2]), None);
-        wed.body = "wed task".to_string();
+        wed.title = "wed task".to_string();
         let no_when = make_task(None, None);
         panel.load(vec![mon.clone(), wed.clone(), no_when]);
 
         assert_eq!(panel.columns[0].len(), 1);
         assert_eq!(panel.columns[2].len(), 1);
-        assert_eq!(panel.columns[0][0].body, "mon task");
+        assert_eq!(panel.columns[0][0].title, "mon task");
         for i in [1, 3, 4, 5, 6] {
             assert!(panel.columns[i].is_empty());
         }
@@ -428,17 +412,17 @@ mod tests {
         let dates = panel.dates();
         let a = {
             let mut e = make_task(Some(&dates[0]), Some(2));
-            e.body = "second".to_string();
+            e.title = "second".to_string();
             e
         };
         let b = {
             let mut e = make_task(Some(&dates[0]), Some(1));
-            e.body = "first".to_string();
+            e.title = "first".to_string();
             e
         };
         panel.load(vec![a, b]);
-        assert_eq!(panel.columns[0][0].body, "first");
-        assert_eq!(panel.columns[0][1].body, "second");
+        assert_eq!(panel.columns[0][0].title, "first");
+        assert_eq!(panel.columns[0][1].title, "second");
     }
 
     #[test]

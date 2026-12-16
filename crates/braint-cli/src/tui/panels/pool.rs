@@ -1,6 +1,6 @@
 //! Unassigned task pool — tasks that are open or in-progress and have no `when:YYYYMMDD` date tag.
 
-use braint_proto::{Entry, EntryChange, EntryKind, PrincipalTag};
+use braint_proto::{Entry, EntryChange, EntryKind};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -42,13 +42,8 @@ impl PoolPanel {
                 status == "open" || status == "in_progress"
             })
             .filter(|e| {
-                !e.tags.principal.iter().any(|t| {
-                    if let PrincipalTag::When(w) = t {
-                        w.len() == 8 && w.chars().all(|c| c.is_ascii_digit())
-                    } else {
-                        false
-                    }
-                })
+                !e.tag_value("when")
+                    .is_some_and(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
             })
             .cloned()
             .collect();
@@ -93,13 +88,9 @@ impl PoolPanel {
         if status != "open" && status != "in_progress" {
             return false;
         }
-        !entry.tags.principal.iter().any(|t| {
-            if let PrincipalTag::When(w) = t {
-                w.len() == 8 && w.chars().all(|c| c.is_ascii_digit())
-            } else {
-                false
-            }
-        })
+        !entry
+            .tag_value("when")
+            .is_some_and(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
     }
 
     pub fn nav_next(&mut self) {
@@ -156,7 +147,7 @@ impl Panel for PoolPanel {
                     _ => theme_status_open,
                 };
                 let body_width = list_width.saturating_sub(5);
-                let body = truncate_str(e.body.as_str(), body_width);
+                let body = truncate_str(e.title.as_str(), body_width);
                 ListItem::new(Line::from(vec![
                     Span::styled(glyph, Style::default().fg(glyph_color)),
                     Span::raw(" "),
@@ -180,42 +171,34 @@ impl Panel for PoolPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braint_proto::{DeviceId, EntryId, HybridLogicalClock, TagSet};
+    use braint_proto::{EntryId, Hlc, TaskStatus};
 
-    fn make_task(status: &str, when: Option<&str>) -> Entry {
-        let device = DeviceId::generate();
-        let hlc = HybridLogicalClock {
-            physical_ms: 1,
-            logical: 0,
-            device_id: device,
-        };
-        let mut principal = vec![PrincipalTag::Status(status.to_string())];
+    fn make_task(status: TaskStatus, when: Option<&str>) -> Entry {
+        let hlc = Hlc::pack(1, 0);
+        let mut tags = Vec::new();
         if let Some(w) = when {
-            principal.push(PrincipalTag::When(w.to_string()));
+            tags.push(format!("when:{w}"));
         }
         Entry {
             id: EntryId::generate(),
             kind: EntryKind::Task,
-            body: "task".to_string(),
-            created_at: hlc,
-            created_on_device: device,
-            last_modified_at: hlc,
-            last_modified_on_device: device,
-            project: None,
-            tags: TagSet {
-                principal,
-                free: vec![],
-            },
+            title: "task".to_string(),
+            body: String::new(),
+            status: Some(status),
+            created_hlc: hlc,
+            updated_hlc: hlc,
+            deleted_at: None,
+            tags,
         }
     }
 
     #[test]
     fn load_filters_unassigned_open() {
         let mut panel = PoolPanel::new();
-        let open_no_when = make_task("open", None);
-        let done = make_task("done", None);
-        let assigned = make_task("open", Some("20260522"));
-        let old_style = make_task("open", Some("monday"));
+        let open_no_when = make_task(TaskStatus::Open, None);
+        let done = make_task(TaskStatus::Done, None);
+        let assigned = make_task(TaskStatus::Open, Some("20260522"));
+        let old_style = make_task(TaskStatus::Open, Some("monday"));
         panel.load(&[open_no_when.clone(), done, assigned, old_style]);
 
         assert_eq!(panel.entries.len(), 2);
@@ -225,7 +208,7 @@ mod tests {
     #[test]
     fn on_change_adds_new_pool_candidate() {
         let mut panel = PoolPanel::new();
-        let e = make_task("open", None);
+        let e = make_task(TaskStatus::Open, None);
         panel.on_change(EntryChange::Created, e.clone());
         assert_eq!(panel.entries.len(), 1);
         assert_eq!(panel.entries[0].id, e.id);
@@ -234,13 +217,11 @@ mod tests {
     #[test]
     fn on_change_removes_when_assigned() {
         let mut panel = PoolPanel::new();
-        let mut e = make_task("open", None);
+        let mut e = make_task(TaskStatus::Open, None);
         panel.on_change(EntryChange::Created, e.clone());
         assert_eq!(panel.entries.len(), 1);
 
-        e.tags
-            .principal
-            .push(PrincipalTag::When("20260522".to_string()));
+        e.tags.push("when:20260522".to_string());
         panel.on_change(EntryChange::Updated, e);
         assert!(panel.entries.is_empty());
     }

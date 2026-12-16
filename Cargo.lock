@@ -209,6 +209,7 @@ name = "braint-core"
 version = "0.2.0"
 dependencies = [
  "braint-proto",
+ "chrono",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -271,7 +272,13 @@ version = "0.2.0"
 dependencies = [
  "braint-core",
  "braint-proto",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

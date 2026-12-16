@@ -2,9 +2,8 @@
 
 use crate::output::OutputMode;
 use braint_api::Client;
-use braint_proto::{
-    EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, PrincipalTag, ProjectId,
-};
+use braint_proto::{EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, TaskStatus};
+use std::str::FromStr;
 
 pub async fn list(
     project: Option<&str>,
@@ -19,19 +18,17 @@ pub async fn list(
     };
 
     if let Some(p) = project {
-        filter.project = Some(ProjectId(p.to_string()));
+        filter.project = Some(p.to_string());
     }
 
     if let Some(s) = status {
-        filter
-            .principal_match
-            .push(PrincipalTag::Status(s.to_string()));
+        let parsed = TaskStatus::from_str(s)
+            .map_err(|_| crate::error::CliError::Daemon(format!("unknown task status: '{s}'")))?;
+        filter.status = Some(parsed);
     }
 
     if today {
-        filter
-            .principal_match
-            .push(PrincipalTag::When("today".to_string()));
+        filter.tags.push("when:today".to_string());
     }
 
     let client = Client::connect(socket)
@@ -48,31 +45,16 @@ pub async fn list(
         .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
     for entry in &resp.entries {
-        let status = entry
-            .tags
-            .principal
-            .iter()
-            .find_map(|t| {
-                if let PrincipalTag::Status(s) = t {
-                    Some(s.as_str())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or("open");
-
+        let status = entry.status.unwrap_or(TaskStatus::Open).as_str();
         let proj = entry
-            .project
-            .as_ref()
-            .map(|p| format!(" [{}]", p))
+            .first_project()
+            .map(|p| format!(" [{p}]"))
             .unwrap_or_default();
-
-        let id_short = entry.id.to_string();
-        let id_short = &id_short[..8];
+        let id_short = entry.id.short();
 
         match mode {
             OutputMode::Human => {
-                println!("[{status}] {id_short}{proj} {}", entry.body);
+                println!("[{status}] {id_short}{proj} {}", entry.title);
             }
             OutputMode::Ndjson => {
                 crate::output::print_json(entry);

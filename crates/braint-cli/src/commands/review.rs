@@ -3,7 +3,7 @@
 use crate::error::{CliError, Result};
 use crate::output::OutputMode;
 use braint_api::Client;
-use braint_proto::{EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, PrincipalTag};
+use braint_proto::{EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, TaskStatus};
 
 fn since_ms(window: &str) -> Result<u64> {
     let now = std::time::SystemTime::now()
@@ -38,7 +38,7 @@ pub async fn run(window: &str, socket: &str, mode: &OutputMode) -> Result<()> {
             &ListRequest {
                 filter: EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Status("done".to_string())],
+                    status: Some(TaskStatus::Done),
                     since_ms: Some(threshold),
                     ..Default::default()
                 },
@@ -51,9 +51,8 @@ pub async fn run(window: &str, socket: &str, mode: &OutputMode) -> Result<()> {
     let _ = mode;
     println!("done tasks in the last {window}: {}", resp.entries.len());
     for entry in &resp.entries {
-        let id_short = entry.id.to_string();
-        let id_short = &id_short[..8];
-        println!("  [{id_short}] {}", entry.body);
+        let id_short = entry.id.short();
+        println!("  [{id_short}] {}", entry.title);
     }
     Ok(())
 }

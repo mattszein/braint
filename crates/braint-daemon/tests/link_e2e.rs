@@ -1,7 +1,7 @@
 mod common;
 
 use braint_proto::{
-    IngestRequest, IngestResponse, LinkRequest, LinkResponse, LinkType, ListLinksRequest,
+    EntityId, IngestRequest, IngestResponse, LinkRequest, LinkResponse, LinkType, ListLinksRequest,
     ListLinksResponse, METHOD_INGEST, METHOD_LINK, METHOD_LIST_LINKS, METHOD_UNLINK, Source,
     UnlinkRequest, UnlinkResponse,
 };
@@ -58,8 +58,8 @@ async fn link_and_list_roundtrip() {
         .await
         .expect("list links for A");
     assert_eq!(resp_a.links.len(), 1);
-    assert_eq!(resp_a.links[0].from, id_a);
-    assert_eq!(resp_a.links[0].to, id_b);
+    assert_eq!(resp_a.links[0].from, EntityId::from(id_a));
+    assert_eq!(resp_a.links[0].to, EntityId::from(id_b));
     assert_eq!(resp_a.links[0].link_type, LinkType::RelatesTo);
 
     // List links for B (also appears because query is bidirectional).

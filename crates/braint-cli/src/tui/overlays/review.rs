@@ -50,7 +50,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         for e in &app.review_entries {
             lines.push(Line::from(vec![
                 Span::styled("  ✓ ", Style::default().fg(app.theme.status_done)),
-                Span::raw(truncate_str(&e.body, w)),
+                Span::raw(truncate_str(&e.title, w)),
             ]));
         }
     }

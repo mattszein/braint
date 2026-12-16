@@ -35,7 +35,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         EntryKind::Task => "task",
         EntryKind::Note => "note",
     };
-    let proj_str = entry.project.as_ref().map(|p| p.0.as_str()).unwrap_or("—");
+    let proj_str = entry.first_project().unwrap_or("—");
 
     let tag_chips: Vec<Span> = {
         let mut spans: Vec<Span> = vec![Span::styled(
@@ -43,33 +43,18 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
             Style::default().fg(Color::DarkGray),
         )];
         let secondary = app.theme.secondary;
-        let mut any = false;
-        if let Some(p) = &entry.project {
-            spans.push(Span::styled(
-                format!(" project:{} ", p.0),
-                Style::default().bg(secondary).fg(Color::Black),
-            ));
-            spans.push(Span::raw(" "));
-            any = true;
-        }
-        for t in &entry.tags.principal {
-            spans.push(Span::styled(
-                format!(" {}:{} ", t.prefix(), t.value()),
-                Style::default().bg(secondary).fg(Color::Black),
-            ));
-            spans.push(Span::raw(" "));
-            any = true;
-        }
-        for ft in &entry.tags.free {
-            spans.push(Span::styled(
-                format!(" #{ft} "),
-                Style::default().bg(Color::DarkGray).fg(Color::White),
-            ));
-            spans.push(Span::raw(" "));
-            any = true;
-        }
-        if !any {
+        if entry.tags.is_empty() {
             spans.push(Span::styled("—", Style::default().fg(Color::DarkGray)));
+        } else {
+            for t in &entry.tags {
+                let style = if t.contains(':') {
+                    Style::default().bg(secondary).fg(Color::Black)
+                } else {
+                    Style::default().bg(Color::DarkGray).fg(Color::White)
+                };
+                spans.push(Span::styled(format!(" {t} "), style));
+                spans.push(Span::raw(" "));
+            }
         }
         spans
     };
@@ -77,7 +62,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
     let body_display = if let Some(buf) = &app.edit_buffer {
         format!("  [editing] {buf}_")
     } else {
-        format!("  {}", entry.body)
+        format!("  {}", entry.title)
     };
 
     let _ = truncate_str; // suppress unused import warning if body_width not needed here

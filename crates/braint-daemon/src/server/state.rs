@@ -4,7 +4,7 @@ use crate::{
     config::DaemonConfig, plugin::PluginManager, storage::Storage,
     subscription::SubscriptionManager,
 };
-use braint_core::Clock;
+use braint_core::HlcClock;
 use braint_proto::{ActivityNotification, DeviceId, EntryChange};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -17,7 +17,7 @@ pub struct DaemonState {
     /// SQLite storage, guarded for concurrent access.
     pub storage: Arc<Mutex<Storage>>,
     /// Hybrid logical clock.
-    pub clock: Arc<Clock>,
+    pub clock: Arc<HlcClock>,
     /// Stable identifier for this daemon instance.
     pub device_id: DeviceId,
     /// Active subscriptions for entry-change notifications.
@@ -56,7 +56,7 @@ impl DaemonState {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as i64;
-            let body_preview: String = entry.body.chars().take(80).collect();
+            let body_preview: String = entry.title.chars().take(80).collect();
             let notif = ActivityNotification {
                 subscription_id: braint_proto::SubscriptionId(uuid::Uuid::nil()),
                 seq,
@@ -65,7 +65,7 @@ impl DaemonState {
                 entry_id: entry.id,
                 kind: entry.kind,
                 body_preview,
-                project: entry.project.as_ref().map(|p| p.0.clone()),
+                project: entry.first_project().map(str::to_string),
             };
             self.subs.publish_activity(notif).await;
         }
@@ -74,7 +74,7 @@ impl DaemonState {
     /// Construct a new `DaemonState`, initialising all sub-components.
     pub fn new(
         storage: Storage,
-        clock: Clock,
+        clock: HlcClock,
         device_id: DeviceId,
         config: DaemonConfig,
         plugins: PluginManager,

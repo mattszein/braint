@@ -2,7 +2,7 @@ mod common;
 
 use braint_proto::{
     EntryKind, IngestRequest, IngestResponse, ListRequest, ListResponse, METHOD_INGEST,
-    METHOD_LIST, PrincipalTag, Source,
+    METHOD_LIST, Source, TaskStatus,
 };
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -41,9 +41,11 @@ async fn view_returns_entry() {
         )
         .await
         .expect("view");
-    let IngestResponse::Committed { entry_id, body, .. } = resp;
+    let IngestResponse::Committed {
+        entry_id, title, ..
+    } = resp;
     assert_eq!(entry_id, id);
-    assert_eq!(body, "check crdt sync");
+    assert_eq!(title, "check crdt sync");
 }
 
 #[tokio::test]
@@ -81,8 +83,8 @@ async fn update_replaces_body() {
         )
         .await
         .expect("update");
-    let IngestResponse::Committed { body, .. } = resp;
-    assert_eq!(body, "updated body");
+    let IngestResponse::Committed { title, .. } = resp;
+    assert_eq!(title, "updated body");
 
     // Verify via view.
     let view_resp: IngestResponse = handle
@@ -96,8 +98,8 @@ async fn update_replaces_body() {
         )
         .await
         .expect("view after update");
-    let IngestResponse::Committed { body: body2, .. } = view_resp;
-    assert_eq!(body2, "updated body");
+    let IngestResponse::Committed { title: title2, .. } = view_resp;
+    assert_eq!(title2, "updated body");
 }
 
 #[tokio::test]
@@ -116,8 +118,8 @@ async fn update_without_separator_preserves_body() {
         )
         .await
         .expect("update without -- should succeed");
-    let IngestResponse::Committed { body, .. } = resp;
-    assert_eq!(body, "original body", "body should be unchanged");
+    let IngestResponse::Committed { title, .. } = resp;
+    assert_eq!(title, "original body", "title should be unchanged");
 }
 
 // ── delete ────────────────────────────────────────────────────────────────────
@@ -186,7 +188,7 @@ async fn tag_adds_principal_tag() {
             &ListRequest {
                 filter: braint_proto::EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Priority("high".to_string())],
+                    tags: vec!["priority:high".to_string()],
                     ..Default::default()
                 },
                 limit: None,
@@ -245,19 +247,9 @@ async fn tag_deduplicates_same_prefix() {
         .await
         .expect("list");
     assert_eq!(list_resp.entries.len(), 1);
-    let status_count = list_resp.entries[0]
-        .tags
-        .principal
-        .iter()
-        .filter(|t| matches!(t, PrincipalTag::Status(_)))
-        .count();
-    assert_eq!(status_count, 1, "only one status: tag after two tag calls");
-    assert!(
-        list_resp.entries[0]
-            .tags
-            .principal
-            .iter()
-            .any(|t| matches!(t, PrincipalTag::Status(s) if s == "done")),
+    assert_eq!(
+        list_resp.entries[0].status,
+        Some(TaskStatus::Done),
         "final status should be done"
     );
 }
@@ -288,7 +280,7 @@ async fn untag_removes_principal_tag() {
             &ListRequest {
                 filter: braint_proto::EntryFilter {
                     kind: Some(EntryKind::Task),
-                    principal_match: vec![PrincipalTag::Priority("high".to_string())],
+                    tags: vec!["priority:high".to_string()],
                     ..Default::default()
                 },
                 limit: None,
@@ -341,7 +333,7 @@ async fn tag_with_project_sets_project_field() {
         .find(|e| e.id == id)
         .expect("entry not found");
     assert_eq!(
-        entry.project.as_ref().map(|p| p.0.as_str()),
+        entry.first_project(),
         Some("braint"),
         "project field must be set by `tag <id> project:braint`"
     );

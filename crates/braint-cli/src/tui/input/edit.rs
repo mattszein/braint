@@ -22,9 +22,9 @@ pub async fn handle_edit_buffer(app: &mut App, key: KeyEvent, client: &mut Clien
                     .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
                     .await
                 {
-                    Ok(braint_proto::IngestResponse::Committed { body, .. }) => {
+                    Ok(braint_proto::IngestResponse::Committed { title, .. }) => {
                         if let Some(e) = &mut app.detail_entry {
-                            e.body = body.clone();
+                            e.title = title.clone();
                         }
                         app.set_status("updated");
                     }
@@ -75,18 +75,19 @@ pub async fn handle_tag_input(app: &mut App, key: KeyEvent, client: &mut Client)
                             if let (Ok(inv), Some(e)) =
                                 (parse_verb(&text), app.detail_entry.as_mut())
                             {
-                                for new_tag in &inv.tags.principal {
-                                    let prefix = new_tag.prefix();
-                                    e.tags.principal.retain(|t| t.prefix() != prefix);
-                                    e.tags.principal.push(new_tag.clone());
+                                if let Some(status) = inv.status {
+                                    e.status = Some(status);
                                 }
-                                for new_free in &inv.tags.free {
-                                    if !e.tags.free.contains(new_free) {
-                                        e.tags.free.push(new_free.clone());
+                                for new_tag in &inv.add_tags {
+                                    if let Some((prefix, _)) = new_tag.split_once(':')
+                                        && prefix != "project"
+                                    {
+                                        let prefix_colon = format!("{prefix}:");
+                                        e.tags.retain(|t| !t.starts_with(&prefix_colon));
                                     }
-                                }
-                                if inv.project.is_some() {
-                                    e.project = inv.project;
+                                    if !e.tags.contains(new_tag) {
+                                        e.tags.push(new_tag.clone());
+                                    }
                                 }
                             }
                         }
@@ -160,17 +161,7 @@ pub async fn handle_tag_remove(app: &mut App, key: KeyEvent, client: &mut Client
                             if let Some(e) = &mut app.detail_entry {
                                 let toggled_set: std::collections::HashSet<String> =
                                     toggled_tags.iter().cloned().collect();
-                                if e.project.as_ref().is_some_and(|p| {
-                                    toggled_set.contains(&format!("project:{}", p.0))
-                                }) {
-                                    e.project = None;
-                                }
-                                e.tags.principal.retain(|t| {
-                                    !toggled_set.contains(&format!("{}:{}", t.prefix(), t.value()))
-                                });
-                                e.tags
-                                    .free
-                                    .retain(|f| !toggled_set.contains(&format!("#{f}")));
+                                e.tags.retain(|t| !toggled_set.contains(t));
                                 app.tag_remove_items = App::build_tag_remove_items(e);
                             }
                         }
