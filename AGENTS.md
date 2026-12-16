@@ -1,60 +1,49 @@
-# Agent Guide — braint
+# Agent Guide — braint (0.2)
 
-This file tells coding agents how to orient themselves in this project and which docs to load.
+This file tells coding agents (including Antigravity CLI) how to orient themselves in `braint` and which docs to load before making changes.
 
-## Always Load
-
-| File | Why |
-|------|-----|
-| `docs/PRODUCT.md` | Product vision, feature matrix (built vs planned), key design decisions, success criteria. Load this first on every task. |
-
-## Load On Demand
+## Documentation Map
 
 | File | When to load |
-|------|-------------|
-| `docs/ARCHITECTURE.md` | **Before writing or modifying code.** Crate layouts, naming conventions, async boundaries, error handling strategy, established patterns from completed phases. Also load when reviewing/refactoring existing code. |
-| `docs/ROADMAP.md` | **When planning, scoping, or estimating work.** Shows completed phases (0–4f) and upcoming phases (5–10). Use to answer "what's next?" and "what's in scope?". |
-| `docs/PHASES.md` | **When you need the one-line summary of a specific phase.** This is an index — for deep phase implementation details, look for `docs/phases/phase-{N}.md` (created by the human, not the agent). |
+|---|---|
+| `docs/IDEA.md` | Quick 60-second orientation on the core vision and principles. |
+| `docs/PRODUCT.md` | **Always load first** for any feature, CLI/TUI UX, or scope question. |
+| `docs/ARCHITECTURE.md` | **Always load before writing or refactoring code.** Defines crate boundaries, SQLite sync schema, HLC rules, `axum`/MCP routes, Document Providers, and host vs. mobile boundaries. |
+| `docs/PLAN.md` | **Load when executing phases (0–7)** or checking what to port, refactor, or build next. |
 
-## Loading Rules
+## Project Structure (0.2 Target)
 
-1. **Start with `PRODUCT.md` on every task.** It gives you the product context you need to make decisions that align with the vision.
-2. **Don't load `ARCHITECTURE.md` for product-level discussions.** If the user is talking about features, UX, or scope, `PRODUCT.md` + `ROADMAP.md` are enough.
-3. **Always load `ARCHITECTURE.md` before writing code.** It contains conventions that prevent rework (naming, crate boundaries, error handling, async rules, established patterns).
-4. **Load `ROADMAP.md` when the user asks about progress, priorities, or what's next.** Don't load it for a simple bugfix in existing code.
-5. **Phase detail files (`docs/phases/phase-{N}.md`) are human-written implementation guides.** Load them only when explicitly working on that phase. Do not create or modify them.
-
-## Project Structure (at a glance)
-
-```
+```text
 braint/
 ├── docs/
-│   ├── PRODUCT.md          ← always load
-│   ├── ARCHITECTURE.md     ← load before coding
-│   ├── ROADMAP.md          ← load for planning
-│   ├── PHASES.md           ← load for phase reference
-│   └── phases/             ← human-written phase detail files
+│   ├── IDEA.md
+│   ├── PRODUCT.md
+│   ├── ARCHITECTURE.md
+│   └── PLAN.md
 ├── crates/
-│   ├── braint-proto/       # wire types, no logic
-│   ├── braint-core/        # pure business logic, sync, no tokio
-│   ├── braint-client/      # IPC client, async
-│   ├── braint-daemon/      # runtime, async, owns SQLite + socket
-│   ├── braint-cli/         # binary: one-shot CLI + TUI
-│   └── braint-plugin-sdk/  # plugin author helpers
-└── AGENTS.md               # this file
+│   ├── braint-proto/       # Wire DTOs, IDs, Hlc, SyncOp, shared framing (no I/O, no async)
+│   ├── braint-core/        # Pure domain logic: AtomicU64 HLC, verb parser, CRDT merge, recurrence (no tokio, no SQLite)
+│   ├── braint-storage/     # SQLite (WAL + FTS5), migrations, writer actor thread, sync_ops (reusable on mobile)
+│   ├── braint-sync/        # Peer watermarks, push/pull op exchange, hybrid sync engine
+│   ├── braint-api/         # Typed async HTTP/WS client for CLI, TUI, Desktop/Web Dioxus
+│   ├── braint-daemon/      # Host binary (braintd): axum, /mcp (rmcp), plugins, scheduler, doc providers
+│   ├── braint-plugin-sdk/  # Subprocess plugin builder (--manifest, stdio JSON-RPC)
+│   ├── braint-cli/         # Terminal binary (braint): simplified CLI + redesigned ratatui TUI
+│   └── braint-app/         # Dioxus GUI (Desktop/Web via braint-api; Mobile via embedded storage+sync)
+└── AGENTS.md
 ```
 
-## Quick Context
+## Non-Negotiable Rules
 
-- **Language:** Rust, tokio async
-- **Database:** rusqlite (bundled), WAL mode
-- **IPC:** JSON-RPC 2.0 over local sockets (interprocess)
-- **TUI:** ratatui + crossterm
-- **Current phase:** 4 complete (TUI redesign, activity log, plugin infra). Phase 5 upcoming (markdown files + notes plugin).
-- **Architecture principle:** Domain pure, I/O at edges. `core` has no SQLite, no sockets, no tokio.
-
-## What Not to Do
-
-- Don't load all 4 docs for every task. Respect the on-demand rule.
-- Don't treat `ARCHITECTURE.md` as a product doc. It's a coding convention doc.
-- Don't guess about phase details. If you need them, ask the user to point you to the right `docs/phases/phase-{N}.md` file.
+1. **Strict dependency direction:** `braint-core` must never depend on `tokio`, `rusqlite`, or `axum`. `braint-storage` and `braint-sync` must never depend on `braint-daemon`.
+2. **Typed APIs everywhere:** Never serialize UI/client actions into fake verb text strings to send through `/api/v1/ingest`.
+3. **Sync-ready writes:** Every local mutation in `braint-storage` must commit state + `search_fts` + `activity_log` + `sync_ops` inside **one SQLite transaction**, using soft-delete tombstones (`deleted_hlc`) instead of hard `DELETE`.
+4. **Error handling:** Use `thiserror` in library crates (no `.unwrap()`/`.expect()` outside tests or documented invariants); use `anyhow` only at binary entrypoints (`braintd`, `braint`).
+5. **Voice is external:** Do not add STT, `Source::Voice`, or pending-confirmation plumbing to core. Voice apps connect via `/mcp` or HTTP.
+6. **Verify every phase:** Before completing any phase from `docs/PLAN.md`, run:
+   ```bash
+   cargo build --workspace
+   cargo test --workspace
+   cargo clippy --workspace -- -D warnings
+   cargo fmt -- --check
+   ```
