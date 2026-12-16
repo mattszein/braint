@@ -1,8 +1,8 @@
 //! Typed REST and WebSocket DTOs for `braintd` (`/api/v1/*`).
 
 use crate::{
-    DeviceId, DocumentRef, EntityId, Entry, EntryId, EntryKind, EntryLink, Hlc, LinkDirection,
-    TaskStatus,
+    DeviceId, DocumentRef, DocumentRefId, EntityId, Entry, EntryId, EntryKind, EntryLink, Hlc,
+    LinkDirection, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,50 @@ pub struct DeleteEntryResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnlinkResponse {
     pub removed: bool,
+}
+
+/// Save/upload a document into a Document Provider (`POST /api/v1/documents`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveDocumentRequest {
+    pub uri: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    pub content_base64: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub link_entry_id: Option<EntryId>,
+}
+
+/// Document metadata paired with base64-encoded bytes (`GET /api/v1/documents/{id}/content`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentContentResponse {
+    pub doc: DocumentRef,
+    pub content_base64: String,
+}
+
+/// Response for `DELETE /api/v1/documents/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteDocumentResponse {
+    pub id: DocumentRefId,
+    pub deleted_at: Hlc,
+}
+
+/// Query parameters for `GET /api/v1/documents`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListDocumentsQuery {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub q: Option<String>,
 }
 
 /// Typed outcome returned by `POST /api/v1/ingest`.

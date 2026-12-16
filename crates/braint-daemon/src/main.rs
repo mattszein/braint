@@ -1,5 +1,6 @@
 use braint_daemon::{
     config::{DaemonConfig, load_or_create_device_id},
+    docs::local_fs,
     plugin::PluginManager,
     scheduler,
     server::{self, state::DaemonState},
@@ -16,9 +17,11 @@ async fn main() -> anyhow::Result<()> {
 
     let config = DaemonConfig::from_env_and_file()?;
     std::fs::create_dir_all(&config.data_dir)?;
+    std::fs::create_dir_all(&config.docs_dir)?;
 
     let device_id = load_or_create_device_id(&config.device_id_path)?;
     let storage = StorageHandle::open(&config.db_path, device_id)?;
+    let docs = config.build_doc_registry()?;
 
     // Load plugins from configured directories.
     let plugins = PluginManager::load(&config.plugin_dirs)
@@ -28,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
             PluginManager::empty()
         });
 
-    let state = DaemonState::new(storage, device_id, config.clone(), plugins);
+    let state = DaemonState::with_docs(storage, device_id, config.clone(), plugins, docs);
 
     let listener = TcpListener::bind(config.bind).await?;
     tracing::info!("daemon listening on http://{}", listener.local_addr()?);
@@ -36,7 +39,27 @@ async fn main() -> anyhow::Result<()> {
     // Spawn the recurring task scheduler in the background.
     tokio::spawn(scheduler::run(state.clone()));
 
+    // Spawn debounced local_fs document watcher when enabled.
+    let watcher_handle = if config.watch_docs {
+        match local_fs::spawn_watcher(
+            config.docs_dir.clone(),
+            "local_fs".to_string(),
+            state.clone(),
+        ) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                tracing::warn!("document watcher failed to start: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let res = server::run(listener, state.clone()).await;
+    if let Some(h) = watcher_handle {
+        h.abort();
+    }
     state.plugins.shutdown().await;
     res
 }

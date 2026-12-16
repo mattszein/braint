@@ -55,6 +55,12 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 clap_complete = "4.5"
 toml = "0.8"
+async-trait = "0.1"
+base64 = "0.22"
+notify = "8"
+object_store = { version = "0.12", features = ["aws"] }
+rmcp = { version = "1", features = ["server", "macros", "transport-streamable-http-server"] }
+sha2 = "0.10"
 
 [profile.release]
 panic = "abort"

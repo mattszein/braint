@@ -361,6 +361,52 @@ pub fn get_doc_ref(conn: &Connection, id: DocumentRefId) -> Result<Option<Docume
         .optional()?)
 }
 
+/// Fetch an active [`DocumentRef`] by `(provider, uri)`.
+pub fn get_doc_ref_by_provider_uri(
+    conn: &Connection,
+    provider: &str,
+    uri: &str,
+) -> Result<Option<DocumentRef>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, provider, uri, title, mime_type, content_hash, summary, updated_hlc, deleted_hlc
+             FROM document_refs WHERE provider = ?1 AND uri = ?2 AND deleted_hlc IS NULL
+             LIMIT 1",
+            rusqlite::params![provider, uri],
+            row_to_doc_ref,
+        )
+        .optional()?)
+}
+
+/// Resolve a hex UUID prefix (e.g., `"a1b2c3"`) to an active [`DocumentRefId`].
+pub fn resolve_doc_ref_id_prefix(conn: &Connection, prefix: &str) -> Result<DocumentRefId> {
+    let (min_b, max_b) = hex_prefix_bounds(prefix)?;
+    let mut stmt = conn.prepare(
+        "SELECT id FROM document_refs
+         WHERE id >= ?1 AND id <= ?2 AND deleted_hlc IS NULL
+         LIMIT 2",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![min_b.as_slice(), max_b.as_slice()], |r| {
+        r.get::<_, Vec<u8>>(0)
+    })?;
+
+    let mut matches = Vec::new();
+    for row in rows {
+        matches.push(DocumentRefId(decode_uuid(&row?)?));
+    }
+
+    match matches.len() {
+        0 => Err(StorageError::NotFound(format!(
+            "document prefix '{prefix}'"
+        ))),
+        1 => Ok(matches[0]),
+        count => Err(StorageError::AmbiguousPrefix {
+            prefix: prefix.to_string(),
+            count,
+        }),
+    }
+}
+
 /// List active [`DocumentRef`] rows filtered by optional provider and FTS5 query.
 pub fn list_doc_refs(
     conn: &Connection,

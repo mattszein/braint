@@ -91,16 +91,16 @@ Goal: Daily-usable daemon + fast terminal workflow over HTTP/WS.
 Goal: Connect Antigravity / Claude Desktop and decouple project documents from core entries.
 
 ### Embedded MCP (`/mcp`)
-- [ ] Mount `rmcp` Streamable HTTP server inside `braint-daemon` at `/mcp`.
-- [ ] Implement MCP tools: `create_idea`, `create_task`, `create_note`, `update_entry`, `set_status`, `tag_entry`, `link_entries`, `search_entries`, `list_tasks`, `breakdown_task`, `save_document`, `read_document`, `list_documents`.
-- [ ] Implement MCP resources: `braint://today`, `braint://scratch`, `braint://focus`, `braint://projects/{name}`.
-- [ ] Test end-to-end with Antigravity / Claude Desktop (read tasks → break down → save Markdown spec to project → link to task).
+- [x] Mount `rmcp` Streamable HTTP server inside `braint-daemon` at `/mcp`.
+- [x] Implement MCP tools: `create_idea`, `create_task`, `create_note`, `update_entry`, `set_status`, `tag_entry`, `link_entries`, `search_entries`, `list_tasks`, `breakdown_task`, `save_document`, `read_document`, `list_documents`.
+- [x] Implement MCP resources: `braint://today`, `braint://scratch`, `braint://focus`, `braint://projects/{name}`.
+- [x] Test end-to-end with Antigravity / Claude Desktop (read tasks → break down → save Markdown spec to project → link to task).
 
 ### Document Providers
-- [ ] Define `DocumentProvider` trait and multi-provider registry + MIME/glob routing rules in `braint-daemon`.
-- [ ] Implement first provider (`local_fs`: organized project Markdown folders + debounced `notify` watcher updating `content_hash`, `summary`, and `search_fts`).
-- [ ] Add second provider (`s3` via `object_store`, compatible with MinIO on homelab, R2, AWS S3) for media/binary files & cross-device access + local cache.
-- [ ] Expose `/api/v1/documents/*` routes and `braint doc save|get|ls|link|rm` CLI commands.
+- [x] Define `DocumentProvider` trait and multi-provider registry + MIME/glob routing rules in `braint-daemon`.
+- [x] Implement first provider (`local_fs`: organized project Markdown folders + debounced `notify` watcher updating `content_hash`, `summary`, and `search_fts`).
+- [x] Add second provider (`s3` via `object_store`, compatible with MinIO on homelab, R2, AWS S3) for media/binary files & cross-device access + local cache.
+- [x] Expose `/api/v1/documents/*` routes and `braint doc save|get|ls|link|rm` CLI commands.
 
 ---
 

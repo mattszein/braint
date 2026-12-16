@@ -30,6 +30,12 @@ pub enum DaemonError {
     /// The plugin returned an application-level error.
     #[error("plugin error: {0}")]
     PluginError(String),
+    /// A document provider or routing error.
+    #[error("document provider error: {0}")]
+    Document(String),
+    /// An invalid input / validation error.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
 }
 
 /// Convenience result alias for the daemon.

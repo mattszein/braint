@@ -1,6 +1,8 @@
-//! Axum HTTP/WebSocket route handlers for `braintd`.
+//! Axum HTTP/WebSocket route handlers & embedded `/mcp` mount for `braintd`.
 
+use crate::docs::service as doc_service;
 use crate::handler;
+use crate::mcp::BraintMcpServer;
 use crate::server::{auth::require_bearer_auth, error::ApiError, state::DaemonState};
 use axum::{
     Json, Router,
@@ -8,18 +10,24 @@ use axum::{
         Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     middleware,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
+use base64::Engine as _;
 use braint_proto::{
-    ActivityRecord, CreateEntryRequest, CreateLinkRequest, DeleteEntryResponse, EntityId, Entry,
-    EntryKind, EntryLink, HealthResponse, Hlc, IngestOutcome, IngestTextRequest, ListActivityQuery,
-    SearchQuery, SearchResponse, TagPatchRequest, TaskStatus, UnlinkResponse, UpdateEntryRequest,
-    VERSION, WsEvent,
+    ActivityRecord, CreateEntryRequest, CreateLinkRequest, DeleteDocumentResponse,
+    DeleteEntryResponse, DocumentContentResponse, DocumentRef, EntityId, Entry, EntryKind,
+    EntryLink, HealthResponse, Hlc, IngestOutcome, IngestTextRequest, ListActivityQuery,
+    ListDocumentsQuery, SaveDocumentRequest, SearchQuery, SearchResponse, TagPatchRequest,
+    TaskStatus, UnlinkResponse, UpdateEntryRequest, VERSION, WsEvent,
+};
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde::Deserialize;
+use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 
 /// Query struct accepted by `GET /api/v1/entries` and `GET /api/v1/search`.
@@ -91,6 +99,8 @@ fn actor_from_headers(headers: &HeaderMap) -> String {
 
 /// Build the complete `axum::Router` for `braintd`.
 pub fn build_router(state: DaemonState) -> Router {
+    let auth_layer = middleware::from_fn_with_state(state.clone(), require_bearer_auth);
+
     let api_v1 = Router::new()
         .route("/entries", get(list_entries).post(create_entry))
         .route(
@@ -100,18 +110,31 @@ pub fn build_router(state: DaemonState) -> Router {
         .route("/entries/{id}/tags", patch(patch_tags))
         .route("/entries/{id}/links", get(list_links))
         .route("/links", post(add_link).delete(remove_link))
+        .route("/documents", get(list_documents).post(save_document))
+        .route("/documents/{id}", get(get_document).delete(delete_document))
+        .route("/documents/{id}/content", get(get_document_content))
+        .route("/documents/{id}/raw", get(get_document_raw))
+        .route("/documents/{id}/links", get(list_document_links))
         .route("/ingest", post(ingest))
         .route("/search", get(search))
         .route("/activity", get(list_activity))
         .route("/events", get(ws_events))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_bearer_auth,
-        ));
+        .layer(auth_layer.clone());
+
+    let mcp_state = state.clone();
+    let mcp_service = StreamableHttpService::new(
+        move || Ok(BraintMcpServer::new(mcp_state.clone())),
+        Arc::new(LocalSessionManager::default()),
+        Default::default(),
+    );
+    let mcp_router = Router::new()
+        .fallback_service(mcp_service)
+        .layer(auth_layer);
 
     Router::new()
         .route("/health", get(health))
         .nest("/api/v1", api_v1)
+        .nest("/mcp", mcp_router)
         .with_state(state)
 }
 
@@ -261,6 +284,79 @@ async fn remove_link(
     Ok(Json(UnlinkResponse { removed }))
 }
 
+// ── Document Routes ─────────────────────────────────────────────────────────
+
+async fn list_documents(
+    State(state): State<DaemonState>,
+    Query(query): Query<ListDocumentsQuery>,
+) -> Result<Json<Vec<DocumentRef>>, ApiError> {
+    let docs = doc_service::list_documents(&state, &query)?;
+    Ok(Json(docs))
+}
+
+async fn save_document(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Json(req): Json<SaveDocumentRequest>,
+) -> Result<(StatusCode, Json<DocumentRef>), ApiError> {
+    let actor = actor_from_headers(&headers);
+    let saved = doc_service::save_document(&state, &actor, req).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn get_document(
+    State(state): State<DaemonState>,
+    Path(id_or_prefix): Path<String>,
+) -> Result<Json<DocumentRef>, ApiError> {
+    let id = state.resolve_doc_ref_id(&id_or_prefix)?;
+    let doc = state
+        .storage
+        .get_doc_ref(id)?
+        .ok_or_else(|| ApiError::not_found(format!("document '{id_or_prefix}' not found")))?;
+    Ok(Json(doc))
+}
+
+async fn get_document_content(
+    State(state): State<DaemonState>,
+    Path(id_or_prefix): Path<String>,
+) -> Result<Json<DocumentContentResponse>, ApiError> {
+    let (doc, bytes) = doc_service::read_document(&state, &id_or_prefix).await?;
+    let content_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Json(DocumentContentResponse {
+        doc,
+        content_base64,
+    }))
+}
+
+async fn get_document_raw(
+    State(state): State<DaemonState>,
+    Path(id_or_prefix): Path<String>,
+) -> Result<Response, ApiError> {
+    let (doc, bytes) = doc_service::read_document(&state, &id_or_prefix).await?;
+    Ok(([(header::CONTENT_TYPE, doc.mime_type)], bytes).into_response())
+}
+
+async fn delete_document(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Path(id_or_prefix): Path<String>,
+) -> Result<Json<DeleteDocumentResponse>, ApiError> {
+    let actor = actor_from_headers(&headers);
+    let resp = doc_service::delete_document(&state, &actor, &id_or_prefix).await?;
+    Ok(Json(resp))
+}
+
+async fn list_document_links(
+    State(state): State<DaemonState>,
+    Path(id_or_prefix): Path<String>,
+) -> Result<Json<Vec<EntryLink>>, ApiError> {
+    let id = state.resolve_doc_ref_id(&id_or_prefix)?;
+    let links = state.storage.list_links(EntityId::from(id))?;
+    Ok(Json(links))
+}
+
+// ── Ingest, Search, Activity & WebSocket ────────────────────────────────────
+
 async fn ingest(
     State(state): State<DaemonState>,
     headers: HeaderMap,
@@ -277,7 +373,14 @@ async fn search(
 ) -> Result<Json<SearchResponse>, ApiError> {
     let query: SearchQuery = params.try_into()?;
     let entries = state.storage.list_entries(&query)?;
-    let documents = state.storage.list_doc_refs(None, query.q.as_deref())?;
+    let documents = doc_service::list_documents(
+        &state,
+        &ListDocumentsQuery {
+            provider: None,
+            project: query.project.clone(),
+            q: query.q.clone(),
+        },
+    )?;
     Ok(Json(SearchResponse { entries, documents }))
 }
 

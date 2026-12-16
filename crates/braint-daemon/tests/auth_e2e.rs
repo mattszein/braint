@@ -87,12 +87,7 @@ fn non_loopback_bind_requires_auth_token_and_validates_tz() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = DaemonConfig {
         bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 7432),
-        auth_token: None,
-        timezone: None,
-        data_dir: dir.path().to_path_buf(),
-        db_path: dir.path().join("braint.db"),
-        device_id_path: dir.path().join("device_id"),
-        plugin_dirs: vec![],
+        ..DaemonConfig::for_data_dir(dir.path().to_path_buf())
     };
     assert!(cfg.validate().is_err());
 

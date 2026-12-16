@@ -2,9 +2,11 @@
 
 use crate::error::{ApiError, Result};
 use braint_proto::{
-    ActivityRecord, ApiErrorResponse, CreateEntryRequest, CreateLinkRequest, DeleteEntryResponse,
-    Entry, EntryLink, HealthResponse, IngestOutcome, IngestTextRequest, ListActivityQuery,
-    SearchQuery, SearchResponse, TagPatchRequest, UnlinkResponse, UpdateEntryRequest, WsEvent,
+    ActivityRecord, ApiErrorResponse, CreateEntryRequest, CreateLinkRequest,
+    DeleteDocumentResponse, DeleteEntryResponse, DocumentContentResponse, DocumentRef, Entry,
+    EntryLink, HealthResponse, IngestOutcome, IngestTextRequest, ListActivityQuery,
+    ListDocumentsQuery, SaveDocumentRequest, SearchQuery, SearchResponse, TagPatchRequest,
+    UnlinkResponse, UpdateEntryRequest, WsEvent,
 };
 use futures::StreamExt;
 use reqwest::{Method, RequestBuilder, header};
@@ -190,6 +192,64 @@ impl BraintClient {
     pub async fn remove_link(&self, req: &CreateLinkRequest) -> Result<UnlinkResponse> {
         self.send_json(self.prepare(Method::DELETE, "/api/v1/links").json(req))
             .await
+    }
+
+    /// `POST /api/v1/documents`
+    pub async fn save_document(&self, req: &SaveDocumentRequest) -> Result<DocumentRef> {
+        self.send_json(self.prepare(Method::POST, "/api/v1/documents").json(req))
+            .await
+    }
+
+    /// `GET /api/v1/documents/{id}` (accepts full UUID or unique short hex prefix)
+    pub async fn get_document(&self, id_or_prefix: &str) -> Result<DocumentRef> {
+        self.send_json(self.prepare(Method::GET, &format!("/api/v1/documents/{id_or_prefix}")))
+            .await
+    }
+
+    /// `GET /api/v1/documents/{id}/content`
+    pub async fn get_document_content(
+        &self,
+        id_or_prefix: &str,
+    ) -> Result<DocumentContentResponse> {
+        self.send_json(self.prepare(
+            Method::GET,
+            &format!("/api/v1/documents/{id_or_prefix}/content"),
+        ))
+        .await
+    }
+
+    /// `GET /api/v1/documents`
+    pub async fn list_documents(&self, query: &ListDocumentsQuery) -> Result<Vec<DocumentRef>> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(ref provider) = query.provider {
+            params.push(("provider", provider.clone()));
+        }
+        if let Some(ref project) = query.project {
+            params.push(("project", project.clone()));
+        }
+        if let Some(ref q) = query.q {
+            params.push(("q", q.clone()));
+        }
+        self.send_json(
+            self.prepare(Method::GET, "/api/v1/documents")
+                .query(&params),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/documents/{id}`
+    pub async fn delete_document(&self, id_or_prefix: &str) -> Result<DeleteDocumentResponse> {
+        self.send_json(self.prepare(Method::DELETE, &format!("/api/v1/documents/{id_or_prefix}")))
+            .await
+    }
+
+    /// `GET /api/v1/documents/{id}/links`
+    pub async fn list_document_links(&self, id_or_prefix: &str) -> Result<Vec<EntryLink>> {
+        self.send_json(self.prepare(
+            Method::GET,
+            &format!("/api/v1/documents/{id_or_prefix}/links"),
+        ))
+        .await
     }
 
     /// `POST /api/v1/ingest`

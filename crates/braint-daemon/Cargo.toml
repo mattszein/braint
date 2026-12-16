@@ -12,22 +12,30 @@ path = "src/main.rs"
 
 [dev-dependencies]
 braint-api = { path = "../braint-api" }
+reqwest = { workspace = true }
 rusqlite = { workspace = true, features = ["bundled"] }
 tempfile = { workspace = true }
 tokio-tungstenite = { workspace = true }
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 axum = { workspace = true }
+base64 = { workspace = true }
 braint-core = { path = "../braint-core" }
 braint-proto = { path = "../braint-proto" }
 braint-storage = { path = "../braint-storage" }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 directories = { workspace = true }
+futures = { workspace = true }
 libc = { workspace = true }
+notify = { workspace = true }
+object_store = { workspace = true }
+rmcp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "signal", "process", "net", "io-util", "time"] }
 toml = { workspace = true }

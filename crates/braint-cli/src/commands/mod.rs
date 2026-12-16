@@ -5,15 +5,18 @@ use crate::config::{CliConfig, read_focus, write_focus};
 use crate::editor::edit_in_editor;
 use crate::error::{CliError, Result};
 use crate::output::{OutputMode, print_entry_detail, print_entry_line, print_json, short_id};
+use base64::Engine as _;
 use braint_api::BraintClient;
 use braint_core::normalize_tag;
 use braint_proto::{
     CreateEntryRequest, CreateLinkRequest, EntityId, EntryKind, IngestOutcome, IngestTextRequest,
-    LinkDirection, SearchQuery, TagPatchRequest, TaskStatus, UpdateEntryRequest,
+    LinkDirection, ListDocumentsQuery, SaveDocumentRequest, SearchQuery, TagPatchRequest,
+    TaskStatus, UpdateEntryRequest,
 };
 use clap::CommandFactory;
 use is_terminal::IsTerminal;
 use std::io::Read;
+use std::path::Path;
 
 pub async fn dispatch(cli: &Cli) -> Result<()> {
     let mode = OutputMode::from_flag(cli.json);
@@ -422,18 +425,185 @@ pub async fn dispatch(cli: &Cli) -> Result<()> {
             }
             Ok(())
         }
-        Some(Command::Doc { sub }) => {
-            let _ = match sub {
-                DocSubcommand::Save { .. } => "save",
-                DocSubcommand::Get { .. } => "get",
-                DocSubcommand::Ls => "ls",
-                DocSubcommand::Link { .. } => "link",
-                DocSubcommand::Rm { .. } => "rm",
-            };
-            Err(CliError::InvalidInput(
-                "`braint doc` commands will be enabled in Phase 3 (Document Providers)".into(),
-            ))
-        }
+        Some(Command::Doc { sub }) => match sub {
+            DocSubcommand::Save {
+                target,
+                project,
+                uri,
+                title,
+                provider,
+                link,
+            } => {
+                let mut target_proj: Option<String> = None;
+                let mut file_path: Option<String> = None;
+                for tok in target {
+                    if let Some(p) = tok.strip_prefix("project:") {
+                        if !p.trim().is_empty() {
+                            target_proj = Some(p.trim().to_string());
+                        }
+                    } else if file_path.is_none() {
+                        file_path = Some(tok.clone());
+                    } else {
+                        return Err(CliError::InvalidInput(format!(
+                            "unexpected extra argument '{tok}' in `braint doc save`"
+                        )));
+                    }
+                }
+                let path_str = file_path.ok_or_else(|| {
+                    CliError::InvalidInput("`braint doc save` requires a file path".into())
+                })?;
+                let bytes = std::fs::read(&path_str)?;
+                let content_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let resolved_uri = match uri {
+                    Some(u) => u.clone(),
+                    None => Path::new(&path_str)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            CliError::InvalidInput("cannot infer filename from path".into())
+                        })?,
+                };
+                let effective_project = project.clone().or(target_proj).or_else(read_focus);
+                let link_entry_id = match link {
+                    Some(id_or_prefix) => Some(client.get_entry(id_or_prefix).await?.id),
+                    None => None,
+                };
+                let doc = client
+                    .save_document(&SaveDocumentRequest {
+                        uri: resolved_uri,
+                        title: title.clone(),
+                        mime_type: None,
+                        provider: provider.clone(),
+                        project: effective_project,
+                        content_base64,
+                        summary: None,
+                        link_entry_id,
+                    })
+                    .await?;
+                match mode {
+                    OutputMode::Ndjson => print_json(&doc),
+                    OutputMode::Human => println!(
+                        "{}  {}  {}  ({})",
+                        short_id(doc.id),
+                        doc.provider,
+                        doc.uri,
+                        doc.title
+                    ),
+                }
+                Ok(())
+            }
+            DocSubcommand::Get { id, out, meta } => {
+                if *meta {
+                    let doc = client.get_document(id).await?;
+                    match mode {
+                        OutputMode::Ndjson => print_json(&doc),
+                        OutputMode::Human => {
+                            println!("id:       {}", doc.id);
+                            println!("provider: {}", doc.provider);
+                            println!("uri:      {}", doc.uri);
+                            println!("mime:     {}", doc.mime_type);
+                            println!("title:    {}", doc.title);
+                            if !doc.summary.is_empty() {
+                                println!("summary:  {}", doc.summary);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                let resp = client.get_document_content(id).await?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(resp.content_base64.trim())
+                    .map_err(|e| CliError::Daemon(format!("invalid base64 payload: {e}")))?;
+                if let Some(out_path) = out {
+                    std::fs::write(out_path, &bytes)?;
+                    match mode {
+                        OutputMode::Ndjson => print_json(&resp.doc),
+                        OutputMode::Human => {
+                            println!("wrote {} bytes to {}", bytes.len(), out_path.display())
+                        }
+                    }
+                } else {
+                    match mode {
+                        OutputMode::Ndjson => print_json(&resp),
+                        OutputMode::Human => {
+                            let text = String::from_utf8_lossy(&bytes);
+                            print!("{text}");
+                        }
+                    }
+                }
+                Ok(())
+            }
+            DocSubcommand::Ls {
+                provider,
+                project,
+                q,
+            } => {
+                let docs = client
+                    .list_documents(&ListDocumentsQuery {
+                        provider: provider.clone(),
+                        project: project.clone(),
+                        q: q.clone(),
+                    })
+                    .await?;
+                if matches!(mode, OutputMode::Human) && docs.is_empty() {
+                    println!("no matching documents");
+                } else {
+                    for doc in &docs {
+                        match mode {
+                            OutputMode::Ndjson => print_json(doc),
+                            OutputMode::Human => println!(
+                                "{}  [{}]  {}  — {}",
+                                short_id(doc.id),
+                                doc.provider,
+                                doc.uri,
+                                doc.title
+                            ),
+                        }
+                    }
+                }
+                Ok(())
+            }
+            DocSubcommand::Link {
+                doc_id,
+                entry_id,
+                direction,
+            } => {
+                let dir: LinkDirection =
+                    direction
+                        .parse()
+                        .map_err(|e: braint_proto::ParseEnumError| {
+                            CliError::InvalidInput(e.to_string())
+                        })?;
+                let doc = client.get_document(doc_id).await?;
+                let entry = client.get_entry(entry_id).await?;
+                let link = client
+                    .add_link(&CreateLinkRequest {
+                        from: EntityId::from(doc.id),
+                        to: EntityId::from(entry.id),
+                        direction: dir,
+                    })
+                    .await?;
+                match mode {
+                    OutputMode::Ndjson => print_json(&link),
+                    OutputMode::Human => println!(
+                        "{} --[{}]--> {}",
+                        short_id(link.from),
+                        link.link_type.as_str(),
+                        short_id(link.to)
+                    ),
+                }
+                Ok(())
+            }
+            DocSubcommand::Rm { id } => {
+                let resp = client.delete_document(id).await?;
+                match mode {
+                    OutputMode::Ndjson => print_json(&resp),
+                    OutputMode::Human => println!("deleted doc {}", short_id(resp.id)),
+                }
+                Ok(())
+            }
+        },
         Some(Command::Sync { sub }) => {
             let _ = match sub {
                 SyncSubcommand::Status => "status",

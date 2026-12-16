@@ -363,8 +363,24 @@ async fn doc_refs_fts_and_soft_delete() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, doc_id);
 
+    assert_eq!(
+        store.resolve_doc_ref_id_prefix(&doc_id.short()).unwrap(),
+        doc_id
+    );
+    let by_uri = store
+        .get_doc_ref_by_provider_uri("local_fs", "braint/spec.md")
+        .unwrap()
+        .expect("found by provider+uri");
+    assert_eq!(by_uri.id, doc_id);
+
     store.delete_doc_ref("cli", doc_id).await.unwrap();
     assert!(store.get_doc_ref(doc_id).unwrap().is_none());
+    assert!(
+        store
+            .get_doc_ref_by_provider_uri("local_fs", "braint/spec.md")
+            .unwrap()
+            .is_none()
+    );
     assert!(
         store
             .list_doc_refs(None, Some("specification"))

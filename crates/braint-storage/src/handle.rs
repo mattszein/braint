@@ -425,6 +425,20 @@ impl StorageHandle {
         queries::get_doc_ref(&conn, id)
     }
 
+    pub fn get_doc_ref_by_provider_uri(
+        &self,
+        provider: &str,
+        uri: &str,
+    ) -> Result<Option<DocumentRef>> {
+        let conn = self.read_pool.get()?;
+        queries::get_doc_ref_by_provider_uri(&conn, provider, uri)
+    }
+
+    pub fn resolve_doc_ref_id_prefix(&self, prefix: &str) -> Result<DocumentRefId> {
+        let conn = self.read_pool.get()?;
+        queries::resolve_doc_ref_id_prefix(&conn, prefix)
+    }
+
     pub fn list_doc_refs(
         &self,
         provider: Option<&str>,
