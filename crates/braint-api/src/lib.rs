@@ -1,6 +1,6 @@
 //! braint-api — client for talking to the daemon.
 //!
-//! Handles connection, length-prefixed JSON-RPC framing, and request/response.
+//! Handles connection, newline-delimited JSON-RPC (NDJSON), and request/response.
 
 pub mod client;
 pub mod error;

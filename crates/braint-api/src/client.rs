@@ -1,4 +1,3 @@
-use braint_proto::framing::{read_frame_async as read_frame, write_frame_async as write_frame};
 use braint_proto::{
     JsonRpcRequest, JsonRpcResponse, METHOD_SUBSCRIBE, SubscribeRequest, SubscribeResponse,
     SubscriptionId,
@@ -7,6 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 struct OutboundRequest {
@@ -127,18 +127,23 @@ type ReadHalf = tokio::net::unix::OwnedReadHalf;
 type WriteHalf = tokio::net::unix::OwnedWriteHalf;
 
 async fn reader_task(
-    mut read_half: ReadHalf,
+    read_half: ReadHalf,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Vec<u8>>>>>,
     subs: Arc<Mutex<HashMap<String, mpsc::Sender<Vec<u8>>>>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
+    let mut lines = BufReader::new(read_half).lines();
     loop {
         tokio::select! {
-            frame = read_frame(&mut read_half) => {
-                match frame {
-                    Err(_) => break,
-                    Ok(bytes) => {
-                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            line = lines.next_line() => {
+                match line {
+                    Ok(None) | Err(_) => break,
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                            let bytes = line.into_bytes();
                             if v.get("id").is_some() {
                                 // It's a response — route by id
                                 if let Some(id) = v["id"].as_i64() {
@@ -166,11 +171,12 @@ async fn reader_task(
 }
 
 async fn writer_task(
-    mut write_half: WriteHalf,
+    write_half: WriteHalf,
     mut rx: mpsc::Receiver<OutboundRequest>,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Vec<u8>>>>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
+    let mut writer = BufWriter::new(write_half);
     loop {
         tokio::select! {
             req = rx.recv() => {
@@ -178,7 +184,10 @@ async fn writer_task(
                     None => break,
                     Some(req) => {
                         pending.lock().await.insert(req.id, req.reply_tx);
-                        if write_frame(&mut write_half, &req.bytes).await.is_err() {
+                        if writer.write_all(&req.bytes).await.is_err()
+                            || writer.write_all(b"\n").await.is_err()
+                            || writer.flush().await.is_err()
+                        {
                             break;
                         }
                     }

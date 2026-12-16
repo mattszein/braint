@@ -66,7 +66,7 @@ All devices hold a full local SQLite database of core entries. There is no manda
 | **Sync** | Pure-Rust HLC Op-Log (`braint-sync`) | No C-extension packaging issues; deterministic LWW + Add-Wins OR-Set merges |
 | **CLI & TUI** | `clap` + `ratatui` + `crossterm` | One-shot CLI (`--json` NDJSON) + redesigned terminal dashboard |
 | **Desktop / Web / Mobile** | `Dioxus` | Single Rust UI codebase; Mobile embeds storage+sync directly |
-| **Plugins** | Subprocesses (length-prefixed JSON-RPC 2.0 over stdio) | Host-only, crash-isolated, `--manifest` introspection |
+| **Plugins** | Subprocesses (NDJSON JSON-RPC 2.0 over stdio) | Host-only, crash-isolated, `--manifest` introspection |
 | **Document Backends** | `DocumentProvider` trait (`local_fs` + `object_store`/S3) | Local Markdown folders with `notify` watcher + S3/MinIO/R2 |
 | **Config** | TOML in XDG config directory | Per-device settings (peers, doc providers, plugins, keybinds) |
 
@@ -83,13 +83,13 @@ braint/
 │   ├── ARCHITECTURE.md
 │   └── PLAN.md
 └── crates/
-    ├── braint-proto/         # Wire DTOs, IDs, Hlc, SyncOp, PluginManifest, shared framing (no I/O)
+    ├── braint-proto/         # Wire DTOs, IDs, Hlc, SyncOp, PluginManifest (no I/O, no async)
     ├── braint-core/          # Pure domain logic: HlcClock, verb parser, CRDT merge, filters, recurrence
     ├── braint-storage/       # SQLite schema, migrations, FTS5, writer actor thread, op-log queries
     ├── braint-sync/          # Peer watermarks, push/pull op exchange, deterministic op application
     ├── braint-api/           # Typed async HTTP/WS client for CLI, TUI, Desktop/Web Dioxus
     ├── braint-daemon/        # Host binary (braintd): Axum, MCP, plugin host, scheduler, doc providers
-    ├── braint-plugin-sdk/    # Builder SDK for subprocess plugins (reuses braint-proto framing)
+    ├── braint-plugin-sdk/    # Builder SDK for subprocess plugins (NDJSON over stdio)
     ├── braint-cli/           # Terminal binary (braint): simplified CLI + redesigned ratatui TUI
     └── braint-app/           # Dioxus GUI (Desktop/Web via braint-api; Mobile via embedded storage+sync)
 ```
@@ -293,7 +293,7 @@ A single `axum` router serves all interfaces:
 ## 9. Host Plugins, Scheduler & Event Bus
 
 ### Subprocess Plugins (Host Daemons Only)
-* Communicates over length-prefixed JSON-RPC 2.0 on stdio (framing shared from `braint-proto`, zero duplication).
+* Communicates over NDJSON (`\n`-delimited JSON-RPC 2.0) on stdio — zero binary framing, same convention as stdio MCP, easy to test from bash and implement in any language.
 * Self-describes via `<plugin> --manifest` (API version, verbs, subscribed event globs, capabilities, optional document provider).
 * **Daemon-stamped drafts:** Plugins return `PluginAction::CreateEntry(EntryDraft)` or `UpdateEntry(EntryPatch)` — `braintd` always stamps `EntryId`, `DeviceId`, `Hlc`, and `sync_ops` so plugins can never corrupt the sync timeline.
 

@@ -1,15 +1,11 @@
 //! Plugin lifecycle — spawn, read/write tasks, and manifest fetching.
 
-use braint_proto::{
-    JsonRpcResponse,
-    framing::{read_frame_async, write_frame_async},
-    plugin::PluginManifest,
-};
+use braint_proto::{JsonRpcResponse, plugin::PluginManifest};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{BufReader, BufWriter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -31,7 +27,7 @@ pub async fn fetch_manifest(binary: &PathBuf) -> Result<PluginManifest, crate::e
     Ok(manifest)
 }
 
-/// Spawn a plugin binary, wire up async reader/writer tasks, and return a [`PluginHandle`].
+/// Spawn a plugin binary, wire up async NDJSON reader/writer tasks, and return a [`PluginHandle`].
 pub async fn spawn_plugin(
     binary: &PathBuf,
     manifest: PluginManifest,
@@ -51,44 +47,42 @@ pub async fn spawn_plugin(
         Arc::new(Mutex::new(HashMap::new()));
     let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(256);
 
-    // Writer task: take unframed payloads from channel, frame and write to plugin stdin.
+    // Writer task: take serialized JSON payloads from channel and write as NDJSON lines to plugin stdin.
     let mut writer = BufWriter::new(stdin);
     tokio::spawn(async move {
         while let Some(payload) = frame_rx.recv().await {
-            if write_frame_async(&mut writer, &payload).await.is_err() {
+            if writer.write_all(&payload).await.is_err()
+                || writer.write_all(b"\n").await.is_err()
+                || writer.flush().await.is_err()
+            {
                 break;
             }
         }
     });
 
-    // Reader task: read framed responses from plugin stdout, dispatch to pending channels.
+    // Reader task: read NDJSON response lines from plugin stdout, dispatch to pending channels.
     let pending_clone = pending.clone();
     let plugin_name = manifest.name.clone();
     tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout);
-        loop {
-            match read_frame_async(&mut reader).await {
-                Ok(frame) => {
-                    if let Ok(resp) = serde_json::from_slice::<JsonRpcResponse<Value>>(&frame) {
-                        let id = resp.id;
-                        if let Some(tx) = pending_clone.lock().await.remove(&id) {
-                            let _ = tx.send(resp);
-                        }
-                    }
-                }
-                Err(_) => {
-                    tracing::error!(plugin = %plugin_name, "plugin stdout closed");
-                    break;
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(resp) = serde_json::from_str::<JsonRpcResponse<Value>>(&line) {
+                let id = resp.id;
+                if let Some(tx) = pending_clone.lock().await.remove(&id) {
+                    let _ = tx.send(resp);
                 }
             }
         }
+        tracing::error!(plugin = %plugin_name, "plugin stdout closed");
     });
 
     // Stderr logger task: forward plugin stderr lines to tracing.
     let plugin_name2 = manifest.name.clone();
     tokio::spawn(async move {
-        use tokio::io::AsyncBufReadExt;
-        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             tracing::info!(plugin = %plugin_name2, "{}", line);
         }

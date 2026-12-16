@@ -17,7 +17,7 @@ braint-api = { path = "../braint-api" }
 
 [dependencies]
 braint-core = { path = "../braint-core" }
-braint-proto = { path = "../braint-proto", features = ["async"] }
+braint-proto = { path = "../braint-proto" }
 anyhow = { workspace = true }
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true }

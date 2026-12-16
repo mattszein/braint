@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-braint-proto = { path = "../braint-proto", features = ["async"] }
+braint-proto = { path = "../braint-proto" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "net", "sync"] }

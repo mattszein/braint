@@ -15,7 +15,7 @@ This plan translates the 0.1 codebase audit and the 0.2 `PRODUCT.md` / `ARCHITEC
 | **Voice & Pending** | `Source::Voice`, `pending.rs`, Voxtype `"to do"` parser hack, `confirm`/`cancel` commands | Dropped from core (external voice apps connect via MCP) |
 | **Verbs & CLI** | 20 overlapping subcommands (`ingest`, `capture`, `todo`, `tasks cancel`, `update`, `retype`, etc.); full UUIDs required | ~10 clean commands (`idea`, `task`, `note`, `done`, `cancel`, `status`, `edit`, `tag`, `rm`, `link`, `ls`, `find`, `show`, `focus`, `doc`, `sync`) + short ID prefixes + `$EDITOR` |
 | **Scheduler** | Double activity logging, `monthly` spawns daily, DST `.single().expect()` panic, misses laptop sleep | Startup + 5-min tick, exact calendar matching (`repeat:`), single atomic tx |
-| **Plugins** | Framing duplicated 3×; plugins fabricate full `Entry` with own `DeviceId`/`HLC` | Framing shared in `braint-proto`; plugins return `EntryDraft` / `EntryPatch` stamped by daemon |
+| **Plugins** | Framing duplicated 3×; plugins fabricate full `Entry` with own `DeviceId`/`HLC` | NDJSON (`\n`-delimited JSON-RPC 2.0) over stdio; plugins return `EntryDraft` / `EntryPatch` stamped by daemon |
 | **Documents** | Mixed into future markdown-on-disk speculation | Dedicated `document_refs` + pluggable `DocumentProvider` (`local_fs` + `s3`) |
 | **TUI (`ratatui`)** | String-serialized RPC hacks (`format!("tag {} ...")`), 6+ overlapping overlay booleans, O(N) per-frame filtering, no projects/triage/docs | Typed client API, single `Overlay` enum, cached view models, Project/Focus sidebar, Quick Capture & Scratch Triage wizard, Documents view, configurable keybinds |
 
@@ -31,7 +31,7 @@ Goal: Clean the Cargo workspace and remove 0.1 deadweight before writing 0.2 log
   * Add: `braint-storage`, `braint-sync` *(and `braint-app` in Phase 6)*
   * Remove `interprocess` dependency; add `axum`, `reqwest`, `tokio-tungstenite`, `rmcp`, `object_store` (as phases need them).
 - [x] Delete 0.1 voice/pending artifacts: `daemon/src/pending.rs`, `daemon/src/handler/confirm.rs`, `cli/src/commands/confirm.rs`, `cli/src/commands/cancel.rs`, `examples/voxtype-route-a/`.
-- [x] Consolidate length-prefixed framing into `braint-proto::framing` (remove duplicates in old `braint-client`, `braint-daemon`, and `braint-plugin-sdk`).
+- [x] Remove custom binary length-prefixed framing duplicates and switch subprocess plugin (and temporary UDS) JSON-RPC transport to NDJSON (`\n`-delimited JSON lines).
 
 ---
 
@@ -156,7 +156,7 @@ Goal: Unified visual app on Desktop, Web, and offline-first Mobile.
 
 Goal: Let tasks trigger real background work on your desktop and homelab.
 
-- [ ] Update `braint-plugin-sdk` to reuse `braint-proto::framing` and return `PluginAction` drafts (`CreateEntry`, `UpdateEntry`, `AttachDocument`, `Notify`) stamped by `braintd`.
+- [ ] Update `braint-plugin-sdk` to return `PluginAction` drafts (`CreateEntry`, `UpdateEntry`, `AttachDocument`, `Notify`) stamped by `braintd` over NDJSON stdio JSON-RPC.
 - [ ] Add manifest capability declarations (`read_entries`, `write_entries`, `read_docs`, `write_docs`, `network`).
 - [ ] Build in-process Event Bus with causality headers (`event_id`, `parent_event_id`, `chain_id`, `chain_depth`) and recursion guards (max depth 5 + 60s dedup window).
 - [ ] Implement host task-claiming (`claimed_by:<host>`) so tasks added on mobile (e.g., `#research` or `action:*`) are cleanly picked up and executed once by your homelab daemon, saving results back as linked documents.

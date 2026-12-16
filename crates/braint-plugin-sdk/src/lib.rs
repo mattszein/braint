@@ -1,7 +1,7 @@
 //! braint-plugin-sdk — helpers for writing braint plugins.
 //!
 //! Plugins are simple single-threaded binaries that communicate with the daemon
-//! over stdin/stdout using length-prefixed JSON-RPC frames.
+//! over stdin/stdout using newline-delimited JSON-RPC 2.0 (NDJSON).
 //!
 //! # Quick start
 //!
@@ -23,11 +23,10 @@ pub mod error;
 use braint_proto::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, METHOD_PLUGIN_VERB, PluginVerbRequest,
     PluginVerbResponse,
-    framing::{read_frame, write_frame},
     plugin::{PluginManifest, VerbManifest},
 };
 use std::collections::HashMap;
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 
 type HandlerFn =
     Box<dyn Fn(PluginVerbRequest) -> std::result::Result<PluginVerbResponse, String> + Send + Sync>;
@@ -97,7 +96,7 @@ impl Plugin {
     /// Run the plugin's dispatch loop.
     ///
     /// - If `--manifest` appears anywhere in `argv`, prints the manifest as JSON and exits.
-    /// - Otherwise, reads length-prefixed JSON-RPC frames from stdin until EOF.
+    /// - Otherwise, reads newline-delimited JSON-RPC 2.0 (NDJSON) lines from stdin until EOF.
     pub fn run(self) {
         // --manifest short-circuit
         if std::env::args().any(|a| a == "--manifest") {
@@ -113,9 +112,21 @@ impl Plugin {
         let stdout = io::stdout();
         let mut reader = BufReader::new(stdin.lock());
         let mut writer = BufWriter::new(stdout.lock());
+        let mut line = String::new();
 
-        while let Ok(frame) = read_frame(&mut reader) {
-            let request: JsonRpcRequest<serde_json::Value> = match serde_json::from_slice(&frame) {
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let request: JsonRpcRequest<serde_json::Value> = match serde_json::from_str(trimmed) {
                 Ok(r) => r,
                 Err(e) => {
                     let resp = JsonRpcResponse::<serde_json::Value>::err(
@@ -123,7 +134,7 @@ impl Plugin {
                         JsonRpcError::new(-32700, format!("parse error: {e}")),
                     );
                     if let Ok(bytes) = serde_json::to_vec(&resp) {
-                        let _ = write_frame(&mut writer, &bytes);
+                        let _ = write_ndjson_line(&mut writer, &bytes);
                     }
                     continue;
                 }
@@ -135,7 +146,7 @@ impl Plugin {
             let Ok(bytes) = serde_json::to_vec(&resp) else {
                 continue;
             };
-            if write_frame(&mut writer, &bytes).is_err() {
+            if write_ndjson_line(&mut writer, &bytes).is_err() {
                 break; // stdout closed
             }
         }
@@ -176,4 +187,10 @@ impl Plugin {
             ),
         }
     }
+}
+
+fn write_ndjson_line<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
+    writer.write_all(payload)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }

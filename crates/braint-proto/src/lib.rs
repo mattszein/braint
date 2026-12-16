@@ -1,12 +1,10 @@
 //! braint-proto — wire types and protocol contracts.
 //!
 //! This crate contains everything that crosses a crate boundary.
-//! `framing` provides a pure header codec and synchronous `std::io` framing,
-//! with optional `tokio` async framing gated behind the `async` feature.
+//! No logic, no I/O, no async.
 
 pub mod entry;
 pub mod error_codes;
-pub mod framing;
 pub mod jsonrpc;
 pub mod method;
 pub mod plugin;
