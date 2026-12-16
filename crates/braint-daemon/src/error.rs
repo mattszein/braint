@@ -3,9 +3,9 @@ use thiserror::Error;
 /// All errors that can be produced by the daemon.
 #[derive(Error, Debug)]
 pub enum DaemonError {
-    /// A rusqlite (SQLite) error from the storage layer.
+    /// A storage error from `braint-storage`.
     #[error("storage error: {0}")]
-    Storage(#[from] rusqlite::Error),
+    Storage(#[from] braint_storage::StorageError),
     /// An I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

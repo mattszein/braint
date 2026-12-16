@@ -1,91 +1,70 @@
-//! Shared daemon state — cloned cheaply per-connection (all heavy fields are `Arc`).
+//! Shared daemon state — cloned cheaply per request (all heavy fields are `Arc` or channel handles).
 
-use crate::{
-    config::DaemonConfig, plugin::PluginManager, storage::Storage,
-    subscription::SubscriptionManager,
-};
-use braint_core::HlcClock;
-use braint_proto::{ActivityNotification, DeviceId, EntryChange};
+use crate::{config::DaemonConfig, plugin::PluginManager};
+use braint_proto::{DeviceId, EntryId, WsEvent};
+use braint_storage::{StorageError, StorageHandle};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::broadcast;
 
-/// All mutable state shared between connection handler tasks.
-///
-/// `Clone` is O(1) — all fields are `Arc`-wrapped.
+/// Bounded broadcast capacity for `/api/v1/events` WebSocket subscribers.
+const EVENT_CHANNEL_CAPACITY: usize = 1024;
+
+/// All mutable state shared across HTTP handlers, WS subscribers, and background tasks.
 #[derive(Clone)]
 pub struct DaemonState {
-    /// SQLite storage, guarded for concurrent access.
-    pub storage: Arc<Mutex<Storage>>,
-    /// Hybrid logical clock.
-    pub clock: Arc<HlcClock>,
+    /// Standalone WAL+FTS5 SQLite storage handle.
+    pub storage: StorageHandle,
     /// Stable identifier for this daemon instance.
     pub device_id: DeviceId,
-    /// Active subscriptions for entry-change notifications.
-    pub subs: Arc<SubscriptionManager>,
-    /// Runtime configuration (paths, TTLs, limits).
+    /// Runtime configuration.
     pub config: Arc<DaemonConfig>,
-    /// Loaded plugin manager.
+    /// Loaded subprocess plugin manager.
     pub plugins: Arc<PluginManager>,
+    /// Broadcast channel for live WebSocket events.
+    pub events_tx: broadcast::Sender<WsEvent>,
 }
 
 impl DaemonState {
-    /// Record `change` in the activity log, notify Scratch subscribers, and notify
-    /// RecentActivity subscribers. Errors from the activity write are logged but do
-    /// not fail the request — the entry is already committed.
-    pub async fn commit_change(&self, change: EntryChange, entry: &braint_proto::Entry) {
-        let activity_row = {
-            let mut storage = self.storage.lock().await;
-            match storage.record_activity(change, entry) {
-                Ok(()) => {
-                    // Re-query the inserted row's seq so we can include it in the notification.
-                    storage.last_activity_seq()
-                }
-                Err(e) => {
-                    tracing::warn!("activity log write failed: {e}");
-                    None
-                }
-            }
-        };
-
-        // Notify Scratch subscribers (existing behaviour).
-        self.subs.publish(change, entry).await;
-
-        // Notify RecentActivity subscribers with the activity row data.
-        if let Some(seq) = activity_row {
-            let ts_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
-            let body_preview: String = entry.title.chars().take(80).collect();
-            let notif = ActivityNotification {
-                subscription_id: braint_proto::SubscriptionId(uuid::Uuid::nil()),
-                seq,
-                ts_ms,
-                change,
-                entry_id: entry.id,
-                kind: entry.kind,
-                body_preview,
-                project: entry.first_project().map(str::to_string),
-            };
-            self.subs.publish_activity(notif).await;
-        }
-    }
-
-    /// Construct a new `DaemonState`, initialising all sub-components.
+    /// Construct a new [`DaemonState`].
     pub fn new(
-        storage: Storage,
-        clock: HlcClock,
+        storage: StorageHandle,
         device_id: DeviceId,
         config: DaemonConfig,
         plugins: PluginManager,
     ) -> Self {
+        let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
-            storage: Arc::new(Mutex::new(storage)),
-            clock: Arc::new(clock),
+            storage,
             device_id,
-            subs: Arc::new(SubscriptionManager::new()),
             config: Arc::new(config),
             plugins: Arc::new(plugins),
+            events_tx,
         }
+    }
+
+    /// Broadcast a [`WsEvent`] to all live `/api/v1/events` subscribers.
+    pub fn publish(&self, event: WsEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
+    /// Broadcast the newest activity row (if any) after a local mutation.
+    pub fn publish_latest_activity(&self) {
+        if let Ok(mut rows) = self.storage.list_activity(1, None)
+            && let Some(record) = rows.pop()
+        {
+            self.publish(WsEvent::Activity { record });
+        }
+    }
+
+    /// Resolve a full UUID or short hex prefix to an active [`EntryId`].
+    pub fn resolve_entry_id(
+        &self,
+        id_or_prefix: &str,
+    ) -> std::result::Result<EntryId, StorageError> {
+        let trimmed = id_or_prefix.trim();
+        if let Ok(uuid) = uuid::Uuid::parse_str(trimmed) {
+            return Ok(EntryId(uuid));
+        }
+        self.storage.resolve_id_prefix(trimmed)
     }
 }

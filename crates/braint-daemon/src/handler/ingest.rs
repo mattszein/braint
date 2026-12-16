@@ -1,184 +1,387 @@
-//! Ingest handler — parse verb and commit immediately for all sources.
+//! Human shorthand verb handler (`POST /api/v1/ingest`).
 
-use crate::server::state::DaemonState;
-use braint_core::parse_verb;
+use crate::server::{error::ApiError, state::DaemonState};
+use braint_core::{BuiltinVerb, normalize_tag, parse_shorthand, parse_verb};
 use braint_proto::{
-    ERR_PARSE, ERR_STORAGE, EntryChange, EntryId, EntryKind, IngestRequest, IngestResponse,
-    JsonRpcError, PluginVerbRequest, PluginVerbResponse, TaskStatus,
+    CreateEntryRequest, EntityId, Entry, EntryKind, EntryLink, Hlc, IngestOutcome,
+    IngestTextRequest, LinkDirection, PluginVerbRequest, PluginVerbResponse, TagPatchRequest,
+    TaskStatus, UpdateEntryRequest, WsEvent,
 };
 
-fn is_legacy_lifecycle_verb(verb: &str) -> bool {
-    matches!(verb, "done" | "cancel" | "block" | "unblock")
-}
-
-fn is_legacy_crud_verb(verb: &str) -> bool {
-    matches!(
-        verb,
-        "view" | "update" | "delete" | "tag" | "untag" | "retype"
-    )
-}
-
-/// Handle an ingest request: parse the verb, route to plugin or built-in handler.
+/// Parse `req.text` with the v0.2 verb parser, route plugin verbs or built-in verbs,
+/// persist via `braint-storage`, and publish [`WsEvent`] deltas.
 pub async fn handle(
     state: &DaemonState,
-    req: IngestRequest,
-) -> Result<IngestResponse, JsonRpcError> {
-    let invocation = parse_verb(&req.text)
-        .map_err(|e| JsonRpcError::new(ERR_PARSE, format!("parse error: {e}")))?;
+    actor: &str,
+    req: IngestTextRequest,
+) -> Result<IngestOutcome, ApiError> {
+    let parsed = parse_verb(&req.text)?;
 
-    // If a plugin owns this verb, route there.
-    if state.plugins.owns_verb(&invocation.verb) {
-        let plugin_body = if !invocation.title.is_empty() {
-            invocation.title.clone()
+    // Route extension verbs claimed by loaded subprocess plugins first.
+    if state.plugins.owns_verb(&parsed.verb) {
+        let plugin_body = if !parsed.title.is_empty() {
+            parsed.title.clone()
         } else {
-            invocation.positional.join(" ")
+            parsed.positional.join(" ")
         };
 
-        // For `takes_entry_id` verbs, parse the first token as a UUID and fetch the entry.
-        let current_entry = if state.plugins.verb_takes_entry_id(&invocation.verb) {
-            let entry_id = parse_entry_id_from_body(&plugin_body)
-                .map_err(|e| JsonRpcError::new(ERR_PARSE, format!("expected entry ID: {e}")))?;
-            state
+        let current_entry = if state.plugins.verb_takes_entry_id(&parsed.verb) {
+            let first = plugin_body
+                .split_whitespace()
+                .next()
+                .ok_or_else(|| ApiError::bad_request("plugin verb requires an entry ID"))?;
+            let entry_id = state.resolve_entry_id(first)?;
+            let entry = state
                 .storage
-                .lock()
-                .await
-                .get(entry_id)
-                .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?
+                .get_entry(entry_id)?
+                .ok_or_else(|| ApiError::not_found(format!("entry '{first}' not found")))?;
+            Some(entry)
         } else {
             None
         };
 
         let plugin_req = PluginVerbRequest {
-            verb: invocation.verb.clone(),
+            verb: parsed.verb.clone(),
             body: plugin_body,
-            tags: invocation.add_tags.clone(),
+            tags: parsed.add_tags.clone(),
             current_entry,
         };
-
         let plugin_resp = state
             .plugins
-            .route_verb(&invocation.verb, plugin_req)
+            .route_verb(&parsed.verb, plugin_req)
             .await
-            .map_err(|e| JsonRpcError::new(-32000, format!("plugin error: {e}")))?;
+            .map_err(|e| ApiError::internal(format!("plugin error: {e}")))?;
 
-        return handle_plugin_response(state, plugin_resp).await;
+        let plugin_actor = format!("plugin:{}", parsed.verb);
+        return handle_plugin_response(state, &plugin_actor, plugin_resp).await;
     }
 
-    // Lifecycle verb: done, cancel, block, unblock.
-    if is_legacy_lifecycle_verb(&invocation.verb) {
-        return super::mutate::handle(state, invocation).await;
-    }
-
-    // CRUD verb: view, update, delete, tag, untag, retype.
-    if is_legacy_crud_verb(&invocation.verb) {
-        return super::crud::handle(state, invocation).await;
-    }
-
-    // Built-in creation verb: kind must be Some (or legacy "capture" alias).
-    let kind = invocation
-        .kind
-        .or_else(|| (invocation.verb == "capture").then_some(EntryKind::Idea))
-        .ok_or_else(|| {
-            JsonRpcError::new(ERR_PARSE, format!("unknown verb: {}", invocation.verb))
-        })?;
-
-    let hlc = state.clock.now();
-    let status = if kind == EntryKind::Task {
-        Some(invocation.status.unwrap_or(TaskStatus::Open))
+    // Fall back to shorthand `idea` capture if first token isn't a built-in verb.
+    let inv = if parsed.builtin.is_some() {
+        parsed
     } else {
-        None
+        parse_shorthand(&req.text)?
     };
 
-    let entry = braint_proto::Entry {
-        id: EntryId::generate(),
-        kind,
-        title: invocation.title,
-        body: invocation.body,
-        status,
-        created_hlc: hlc,
-        updated_hlc: hlc,
-        deleted_at: None,
-        tags: invocation.add_tags,
+    let Some(builtin) = inv.builtin else {
+        return Err(ApiError::bad_request(format!(
+            "unknown verb '{}'",
+            inv.verb
+        )));
     };
 
-    let id: EntryId = entry.id;
-    let kind = entry.kind;
-    let title = entry.title.clone();
-    let body = entry.body.clone();
+    match builtin {
+        BuiltinVerb::Idea | BuiltinVerb::Task | BuiltinVerb::Note => {
+            if inv.title.trim().is_empty() {
+                return Err(ApiError::bad_request("entry title must not be empty"));
+            }
+            let kind = builtin.entry_kind().unwrap_or(EntryKind::Idea);
+            let mut tags = inv.add_tags;
+            if kind != EntryKind::Idea
+                && inv.projects.is_empty()
+                && let Some(ref focus) = req.focus_project
+                && let Some(proj_tag) = normalize_tag(&format!("project:{focus}"))
+                && !tags.contains(&proj_tag)
+            {
+                tags.push(proj_tag);
+            }
+            let status = if kind == EntryKind::Task {
+                Some(inv.status.unwrap_or(TaskStatus::Open))
+            } else {
+                None
+            };
+            let entry = state
+                .storage
+                .create_entry(
+                    actor,
+                    CreateEntryRequest {
+                        kind,
+                        title: inv.title,
+                        body: inv.body,
+                        status,
+                        tags,
+                    },
+                )
+                .await?;
+            state.publish(WsEvent::EntryCreated {
+                entry: entry.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry })
+        }
+        BuiltinVerb::Done | BuiltinVerb::Cancel => {
+            let id_tok = inv.positional.first().ok_or_else(|| {
+                ApiError::bad_request(format!("'{}' requires an entry ID", inv.verb))
+            })?;
+            let id = state.resolve_entry_id(id_tok)?;
+            let target_status = if builtin == BuiltinVerb::Done {
+                TaskStatus::Done
+            } else {
+                TaskStatus::Cancelled
+            };
+            let entry = state
+                .storage
+                .update_entry(
+                    actor,
+                    id,
+                    UpdateEntryRequest {
+                        status: Some(Some(target_status)),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            state.publish(WsEvent::EntryUpdated {
+                entry: entry.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry })
+        }
+        BuiltinVerb::Status => {
+            let id_tok = inv
+                .positional
+                .first()
+                .ok_or_else(|| ApiError::bad_request("'status' requires <id> <state>"))?;
+            let id = state.resolve_entry_id(id_tok)?;
+            let status = if let Some(s) = inv.status {
+                s
+            } else if let Some(tok) = inv.positional.get(1) {
+                tok.parse::<TaskStatus>()
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?
+            } else {
+                return Err(ApiError::bad_request(
+                    "'status' requires target state (open|doing|blocked|done|cancelled)",
+                ));
+            };
+            let entry = state
+                .storage
+                .update_entry(
+                    actor,
+                    id,
+                    UpdateEntryRequest {
+                        status: Some(Some(status)),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            state.publish(WsEvent::EntryUpdated {
+                entry: entry.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry })
+        }
+        BuiltinVerb::Edit => {
+            let id_tok = inv
+                .positional
+                .first()
+                .ok_or_else(|| ApiError::bad_request("'edit' requires an entry ID"))?;
+            let id = state.resolve_entry_id(id_tok)?;
 
-    state
-        .storage
-        .lock()
-        .await
-        .save(&entry)
-        .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
+            let has_field_update =
+                !inv.title.is_empty() || !inv.body.is_empty() || inv.status.is_some();
+            let has_tag_update = !inv.add_tags.is_empty() || !inv.remove_tags.is_empty();
+            if !has_field_update && !has_tag_update {
+                return Err(ApiError::bad_request(
+                    "'edit' requires -- <text>, status:<state>, or +/-tags",
+                ));
+            }
 
-    state.commit_change(EntryChange::Created, &entry).await;
+            let mut entry: Option<Entry> = None;
+            if has_field_update {
+                entry = Some(
+                    state
+                        .storage
+                        .update_entry(
+                            actor,
+                            id,
+                            UpdateEntryRequest {
+                                kind: None,
+                                title: (!inv.title.is_empty()).then_some(inv.title),
+                                body: (!inv.body.is_empty()).then_some(inv.body),
+                                status: inv.status.map(Some),
+                            },
+                        )
+                        .await?,
+                );
+            }
+            if has_tag_update {
+                entry = Some(
+                    state
+                        .storage
+                        .patch_tags(
+                            actor,
+                            id,
+                            TagPatchRequest {
+                                add: inv.add_tags,
+                                remove: inv.remove_tags,
+                            },
+                        )
+                        .await?,
+                );
+            }
+            let entry = entry.ok_or_else(|| ApiError::internal("missing edit result"))?;
+            state.publish(WsEvent::EntryUpdated {
+                entry: entry.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry })
+        }
+        BuiltinVerb::Tag => {
+            let id_tok = inv
+                .positional
+                .first()
+                .ok_or_else(|| ApiError::bad_request("'tag' requires an entry ID"))?;
+            let id = state.resolve_entry_id(id_tok)?;
 
-    Ok(IngestResponse::Committed {
-        entry_id: id,
-        kind,
-        title,
-        body,
-    })
+            let has_tag_update = !inv.add_tags.is_empty() || !inv.remove_tags.is_empty();
+            if inv.status.is_none() && !has_tag_update {
+                return Err(ApiError::bad_request("'tag' requires at least one tag"));
+            }
+
+            let mut entry: Option<Entry> = None;
+            if let Some(status) = inv.status {
+                entry = Some(
+                    state
+                        .storage
+                        .update_entry(
+                            actor,
+                            id,
+                            UpdateEntryRequest {
+                                status: Some(Some(status)),
+                                ..Default::default()
+                            },
+                        )
+                        .await?,
+                );
+            }
+            if has_tag_update {
+                entry = Some(
+                    state
+                        .storage
+                        .patch_tags(
+                            actor,
+                            id,
+                            TagPatchRequest {
+                                add: inv.add_tags,
+                                remove: inv.remove_tags,
+                            },
+                        )
+                        .await?,
+                );
+            }
+            let entry = entry.ok_or_else(|| ApiError::internal("missing tag result"))?;
+            state.publish(WsEvent::EntryUpdated {
+                entry: entry.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry })
+        }
+        BuiltinVerb::Rm => {
+            let id_tok = inv
+                .positional
+                .first()
+                .ok_or_else(|| ApiError::bad_request("'rm' requires an entry ID"))?;
+            let id = state.resolve_entry_id(id_tok)?;
+            let deleted_at = state.storage.delete_entry(actor, id).await?;
+            state.publish(WsEvent::EntryDeleted { id, deleted_at });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Deleted { id, deleted_at })
+        }
+        BuiltinVerb::Link | BuiltinVerb::Unlink => {
+            if inv.positional.len() < 2 {
+                return Err(ApiError::bad_request(format!(
+                    "'{}' requires <from_id> <to_id> [direction]",
+                    inv.verb
+                )));
+            }
+            let from_id = state.resolve_entry_id(&inv.positional[0])?;
+            let to_id = state.resolve_entry_id(&inv.positional[1])?;
+            let direction = match inv.positional.get(2) {
+                Some(raw) => raw
+                    .parse::<LinkDirection>()
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?,
+                None => LinkDirection::RelatesTo,
+            };
+            let from = EntityId::from(from_id);
+            let to = EntityId::from(to_id);
+            if builtin == BuiltinVerb::Link {
+                let link = state.storage.add_link(actor, from, to, direction).await?;
+                state.publish(WsEvent::LinkAdded { link: link.clone() });
+                state.publish_latest_activity();
+                Ok(IngestOutcome::Linked { link })
+            } else {
+                let removed = state
+                    .storage
+                    .remove_link(actor, from, to, direction)
+                    .await?;
+                if removed {
+                    let (link_type, swap) = direction.to_canonical();
+                    let (canon_from, canon_to) = if swap { (to, from) } else { (from, to) };
+                    state.publish(WsEvent::LinkRemoved {
+                        link: EntryLink {
+                            from: canon_from,
+                            to: canon_to,
+                            link_type,
+                            added_hlc: Hlc::default(),
+                            removed_hlc: None,
+                        },
+                    });
+                    state.publish_latest_activity();
+                }
+                Ok(IngestOutcome::Unlinked { from, to, removed })
+            }
+        }
+        BuiltinVerb::Focus => Err(ApiError::bad_request(
+            "focus is managed client-side (`braint focus <project>`)",
+        )),
+    }
 }
 
-/// Parse the first whitespace-separated token of `body` as a UUID [`EntryId`].
-fn parse_entry_id_from_body(body: &str) -> Result<braint_proto::EntryId, String> {
-    let first_token = body.split_whitespace().next().ok_or("empty body")?;
-    let uuid = uuid::Uuid::parse_str(first_token).map_err(|e| e.to_string())?;
-    Ok(braint_proto::EntryId(uuid))
-}
-
-/// Persist a [`PluginVerbResponse`] to storage and notify subscribers.
 async fn handle_plugin_response(
     state: &DaemonState,
+    actor: &str,
     resp: PluginVerbResponse,
-) -> Result<IngestResponse, JsonRpcError> {
+) -> Result<IngestOutcome, ApiError> {
     match resp {
         PluginVerbResponse::Create { entry } => {
-            let id = entry.id;
-            let kind = entry.kind;
-            let title = entry.title.clone();
-            let body = entry.body.clone();
-            state
+            let created = state
                 .storage
-                .lock()
-                .await
-                .save(&entry)
-                .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-            state.commit_change(EntryChange::Created, &entry).await;
-            Ok(IngestResponse::Committed {
-                entry_id: id,
-                kind,
-                title,
-                body,
-            })
+                .create_entry(
+                    actor,
+                    CreateEntryRequest {
+                        kind: entry.kind,
+                        title: entry.title,
+                        body: entry.body,
+                        status: entry.status,
+                        tags: entry.tags,
+                    },
+                )
+                .await?;
+            state.publish(WsEvent::EntryCreated {
+                entry: created.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry: created })
         }
         PluginVerbResponse::Update { entry } => {
-            let id = entry.id;
-            let kind = entry.kind;
-            let title = entry.title.clone();
-            let body = entry.body.clone();
-            state
+            let updated = state
                 .storage
-                .lock()
-                .await
-                .update(&entry)
-                .map_err(|e| JsonRpcError::new(ERR_STORAGE, format!("storage error: {e}")))?;
-            state.commit_change(EntryChange::Updated, &entry).await;
-            Ok(IngestResponse::Committed {
-                entry_id: id,
-                kind,
-                title,
-                body,
-            })
+                .update_entry(
+                    actor,
+                    entry.id,
+                    UpdateEntryRequest {
+                        kind: Some(entry.kind),
+                        title: Some(entry.title),
+                        body: Some(entry.body),
+                        status: Some(entry.status),
+                    },
+                )
+                .await?;
+            state.publish(WsEvent::EntryUpdated {
+                entry: updated.clone(),
+            });
+            state.publish_latest_activity();
+            Ok(IngestOutcome::Entry { entry: updated })
         }
-        PluginVerbResponse::Noop => Ok(IngestResponse::Committed {
-            entry_id: EntryId(uuid::Uuid::nil()),
-            kind: EntryKind::Idea,
-            title: String::new(),
-            body: String::new(),
-        }),
+        PluginVerbResponse::Noop => Ok(IngestOutcome::Noop),
     }
 }

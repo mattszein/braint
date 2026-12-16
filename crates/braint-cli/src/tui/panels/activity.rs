@@ -1,4 +1,4 @@
-use braint_proto::{ActivityNotification, EntryChange, EntryKind};
+use braint_proto::ActivityRecord;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -28,20 +28,20 @@ impl ActivityPanel {
         }
     }
 
-    pub fn push_notification(&mut self, n: &ActivityNotification, prepend: bool) {
-        let kind_str = match n.kind {
-            EntryKind::Idea => "idea",
-            EntryKind::Task => "task",
-            EntryKind::Note => "note",
+    pub fn push_record(&mut self, rec: &ActivityRecord, prepend: bool) {
+        let (action, color) = match rec.change_type.as_str() {
+            ct if ct.contains("created") || ct.contains("added") => {
+                ("+", ratatui::style::Color::Green)
+            }
+            ct if ct.contains("deleted") || ct.contains("removed") => {
+                ("-", ratatui::style::Color::Red)
+            }
+            _ => ("~", ratatui::style::Color::Yellow),
         };
-        let (action, color) = match n.change {
-            EntryChange::Created => ("+", ratatui::style::Color::Green),
-            EntryChange::Updated => ("~", ratatui::style::Color::Yellow),
-            EntryChange::Deleted => ("-", ratatui::style::Color::Red),
-        };
-        let id_short = n.entry_id.to_string();
-        let id_short = &id_short[..8];
-        let line = format!("{action} [{kind_str}] {}  {id_short}", n.body_preview);
+        let id_short = rec.entity_id.to_string();
+        let id_short: String = id_short.chars().take(8).collect();
+        let preview: String = rec.summary.chars().take(60).collect();
+        let line = format!("{action} [{}] {preview}  {id_short}", rec.change_type);
         if prepend {
             self.lines.insert(0, (line, color));
         } else {

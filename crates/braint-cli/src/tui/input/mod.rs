@@ -5,14 +5,14 @@ pub mod normal;
 pub mod overlay;
 
 use crate::tui::app::{App, Mode};
-use braint_api::Client;
+use braint_api::BraintClient;
 use crossterm::event::KeyEvent;
 
 /// Returns `true` if the app should quit.
 pub async fn handle(
     app: &mut App,
     key: KeyEvent,
-    client: &mut Client,
+    client: &mut BraintClient,
 ) -> crate::error::Result<bool> {
     // Priority order mirrors original event_loop::handle_key.
     if app.tag_input.is_some() {

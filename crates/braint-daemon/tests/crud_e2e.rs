@@ -1,340 +1,212 @@
 mod common;
 
+use braint_api::ApiError;
 use braint_proto::{
-    EntryKind, IngestRequest, IngestResponse, ListRequest, ListResponse, METHOD_INGEST,
-    METHOD_LIST, Source, TaskStatus,
+    CreateEntryRequest, EntryKind, ListActivityQuery, SearchQuery, TagPatchRequest, TaskStatus,
+    UpdateEntryRequest,
 };
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-async fn ingest(handle: &mut common::TestDaemonHandle, text: &str) -> braint_proto::EntryId {
-    let resp: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: text.to_string(),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("ingest");
-    let IngestResponse::Committed { entry_id, .. } = resp;
-    entry_id
-}
-
-// ── view ─────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
-async fn view_returns_entry() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "idea -- check crdt sync").await;
+async fn typed_crud_roundtrip_and_prefix_resolution() {
+    let handle = common::spawn_test_daemon().await;
 
-    let resp: IngestResponse = handle
+    let created = handle
         .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("view {id}"),
-                source: Source::Cli,
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Idea,
+            title: "Original title".into(),
+            body: "Detailed body".into(),
+            status: None,
+            tags: vec!["project:braint".into(), "#backend".into()],
+        })
+        .await
+        .expect("create_entry");
+
+    let prefix = &created.id.to_string()[..18];
+    let fetched = handle
+        .client
+        .get_entry(prefix)
+        .await
+        .expect("get_entry by unique prefix");
+    assert_eq!(fetched.id, created.id);
+    assert_eq!(fetched.title, "Original title");
+
+    let updated = handle
+        .client
+        .update_entry(
+            prefix,
+            &UpdateEntryRequest {
+                title: Some("Updated title".into()),
+                ..Default::default()
             },
         )
         .await
-        .expect("view");
-    let IngestResponse::Committed {
-        entry_id, title, ..
-    } = resp;
-    assert_eq!(entry_id, id);
-    assert_eq!(title, "check crdt sync");
+        .expect("update_entry");
+    assert_eq!(updated.title, "Updated title");
+    assert_eq!(updated.body, "Detailed body");
 }
 
 #[tokio::test]
-async fn view_unknown_id_returns_error() {
-    let mut handle = common::spawn_test_daemon().await;
-    let fake = uuid::Uuid::now_v7();
-    let result = handle
+async fn ambiguous_prefix_returns_400_and_unknown_returns_404() {
+    let handle = common::spawn_test_daemon().await;
+
+    // Two entries created in quick succession share the same 8-char UUIDv7 ms prefix.
+    let _a = handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("view {fake}"),
-                source: Source::Cli,
-            },
-        )
-        .await;
-    assert!(result.is_err(), "view on unknown ID should error");
-}
-
-// ── update ────────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn update_replaces_body() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "idea -- original body").await;
-
-    let resp: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("update {id} -- updated body"),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Idea,
+            title: "First".into(),
+            body: String::new(),
+            status: None,
+            tags: vec![],
+        })
         .await
-        .expect("update");
-    let IngestResponse::Committed { title, .. } = resp;
-    assert_eq!(title, "updated body");
-
-    // Verify via view.
-    let view_resp: IngestResponse = handle
+        .unwrap();
+    let b = handle
         .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("view {id}"),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Idea,
+            title: "Second".into(),
+            body: String::new(),
+            status: None,
+            tags: vec![],
+        })
         .await
-        .expect("view after update");
-    let IngestResponse::Committed { title: title2, .. } = view_resp;
-    assert_eq!(title2, "updated body");
-}
+        .unwrap();
 
-#[tokio::test]
-async fn update_without_separator_preserves_body() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "idea -- original body").await;
-    // No `--`: id parsed from body first token, body left unchanged (kind-only path).
-    let resp: IngestResponse = handle
+    let same_ms_prefix = &b.id.to_string()[..8];
+    // Wait: in rare cases across a millisecond boundary they might differ; only assert if they match.
+    if _a.id.to_string().starts_with(same_ms_prefix) {
+        let err = handle.client.get_entry(same_ms_prefix).await.unwrap_err();
+        assert!(
+            matches!(err, ApiError::Api { status: 400, .. }),
+            "expected 400 bad_request for ambiguous prefix, got {err:?}"
+        );
+    }
+
+    let missing_err = handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("update {id} kind:todo"),
-                source: Source::Cli,
-            },
-        )
+        .get_entry(&uuid::Uuid::now_v7().to_string())
         .await
-        .expect("update without -- should succeed");
-    let IngestResponse::Committed { title, .. } = resp;
-    assert_eq!(title, "original body", "title should be unchanged");
-}
-
-// ── delete ────────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn delete_removes_entry() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "idea -- to be deleted").await;
-
-    // Confirm it exists.
-    assert_eq!(common::query_count(&handle.db_path, id), 1);
-
-    let resp: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("delete {id}"),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("delete");
-    let IngestResponse::Committed { .. } = resp;
-
-    // Confirm it's gone from SQLite.
-    assert_eq!(common::query_count(&handle.db_path, id), 0);
-
-    // Subsequent view should error.
-    let result = handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("view {id}"),
-                source: Source::Cli,
-            },
-        )
-        .await;
-    assert!(result.is_err(), "view after delete should error");
-}
-
-// ── tag ───────────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn tag_adds_principal_tag() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "todo -- wire up auth").await;
-
-    handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("tag {id} priority:high"),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("tag");
-
-    let list_resp: ListResponse = handle
-        .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: braint_proto::EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    tags: vec!["priority:high".to_string()],
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
-        .await
-        .expect("list");
-    assert_eq!(list_resp.entries.len(), 1);
-    assert_eq!(list_resp.entries[0].id, id);
-}
-
-#[tokio::test]
-async fn tag_deduplicates_same_prefix() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "todo -- task with status").await;
-
-    // Set status:blocked.
-    handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("tag {id} status:blocked"),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("tag blocked");
-
-    // Set status:done — should replace, not add.
-    handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("tag {id} status:done"),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("tag done");
-
-    // Only one status: tag should remain.
-    let list_resp: ListResponse = handle
-        .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: braint_proto::EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
-        .await
-        .expect("list");
-    assert_eq!(list_resp.entries.len(), 1);
-    assert_eq!(
-        list_resp.entries[0].status,
-        Some(TaskStatus::Done),
-        "final status should be done"
+        .unwrap_err();
+    assert!(
+        matches!(missing_err, ApiError::Api { status: 404, .. }),
+        "expected 404 not_found, got {missing_err:?}"
     );
 }
 
-// ── untag ─────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
-async fn untag_removes_principal_tag() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "todo priority:high -- remove priority").await;
+async fn soft_delete_tombstones_entry_and_hides_from_get() {
+    let handle = common::spawn_test_daemon().await;
 
-    handle
+    let entry = handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("untag {id} priority:high"),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Note,
+            title: "Delete me".into(),
+            body: String::new(),
+            status: None,
+            tags: vec![],
+        })
         .await
-        .expect("untag");
+        .unwrap();
 
-    let list_resp: ListResponse = handle
+    assert_eq!(common::query_active_count(&handle.db_path, entry.id), 1);
+
+    let del = handle
         .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: braint_proto::EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    tags: vec!["priority:high".to_string()],
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
+        .delete_entry(&entry.id.to_string())
         .await
-        .expect("list");
-    assert_eq!(
-        list_resp.entries.len(),
-        0,
-        "priority:high should be removed"
-    );
+        .expect("delete_entry");
+    assert_eq!(del.id, entry.id);
+
+    assert_eq!(common::query_active_count(&handle.db_path, entry.id), 0);
+
+    let err = handle
+        .client
+        .get_entry(&entry.id.to_string())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Api { status: 404, .. }));
 }
 
-// ── project: in tag verb ───────────────────────────────────────────────────────
-
 #[tokio::test]
-async fn tag_with_project_sets_project_field() {
-    let mut handle = common::spawn_test_daemon().await;
-    let id = ingest(&mut handle, "idea -- implement search").await;
+async fn tag_add_remove_readd_and_fts_search() {
+    let handle = common::spawn_test_daemon().await;
 
-    // Assign project via the tag verb using `project:` prefix.
-    handle
+    let task = handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("tag {id} project:braint"),
-                source: Source::Cli,
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Task,
+            title: "Wire up HTTP router".into(),
+            body: "Axum handlers and middleware".into(),
+            status: Some(TaskStatus::Open),
+            tags: vec!["priority:high".into(), "project:braint".into()],
+        })
+        .await
+        .unwrap();
+
+    // Remove priority:high
+    let after_rm = handle
+        .client
+        .patch_tags(
+            &task.id.to_string(),
+            &TagPatchRequest {
+                add: vec![],
+                remove: vec!["priority:high".into()],
             },
         )
         .await
-        .expect("tag project");
+        .unwrap();
+    assert!(!after_rm.has_tag("priority:high"));
 
-    let list_resp: ListResponse = handle
+    // OR-Set re-add priority:high after small delay
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let after_readd = handle
         .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: braint_proto::EntryFilter::default(),
-                limit: None,
+        .patch_tags(
+            &task.id.to_string(),
+            &TagPatchRequest {
+                add: vec!["priority:high".into()],
+                remove: vec![],
             },
         )
         .await
-        .expect("list");
+        .unwrap();
+    assert!(after_readd.has_tag("priority:high"));
 
-    let entry = list_resp
-        .entries
-        .iter()
-        .find(|e| e.id == id)
-        .expect("entry not found");
-    assert_eq!(
-        entry.first_project(),
-        Some("braint"),
-        "project field must be set by `tag <id> project:braint`"
-    );
+    // Full-text search + project filter
+    let resp = handle
+        .client
+        .search(&SearchQuery {
+            q: Some("middleware".into()),
+            project: Some("braint".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("search");
+    assert_eq!(resp.entries.len(), 1);
+    assert_eq!(resp.entries[0].id, task.id);
+
+    // Untriaged scratch query excludes project-tagged task
+    let scratch = handle
+        .client
+        .list_entries(&SearchQuery {
+            untriaged: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(scratch.is_empty());
+
+    // Activity log pagination
+    let activity = handle
+        .client
+        .list_activity(&ListActivityQuery {
+            limit: Some(10),
+            before_seq: None,
+        })
+        .await
+        .unwrap();
+    assert!(activity.len() >= 3);
 }

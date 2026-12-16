@@ -18,17 +18,21 @@ path = "src/lib.rs"
 braint-api = { path = "../braint-api" }
 braint-core = { path = "../braint-core" }
 braint-proto = { path = "../braint-proto" }
-uuid = { workspace = true }
-clap = { workspace = true, features = ["derive"] }
-ratatui = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true, features = ["derive", "env"] }
+clap_complete = { workspace = true }
 crossterm = { workspace = true, features = ["event-stream"] }
-throbber-widgets-tui = { workspace = true }
+directories = { workspace = true }
 futures = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
-thiserror = { workspace = true }
 is-terminal = { workspace = true }
 libc = { workspace = true }
+ratatui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tachyonfx = { workspace = true }
-chrono = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+throbber-widgets-tui = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+toml = { workspace = true }
+uuid = { workspace = true }

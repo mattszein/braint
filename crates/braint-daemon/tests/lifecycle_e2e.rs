@@ -1,232 +1,87 @@
 mod common;
 
 use braint_proto::{
-    EntryFilter, EntryKind, IngestRequest, IngestResponse, ListRequest, ListResponse,
-    METHOD_INGEST, METHOD_LIST, Source, TaskStatus,
+    CreateEntryRequest, EntryKind, IngestOutcome, IngestTextRequest, SearchQuery, TaskStatus,
+    UpdateEntryRequest,
 };
 
 #[tokio::test]
-async fn todo_done_roundtrip() {
-    let mut handle = common::spawn_test_daemon().await;
+async fn task_lifecycle_transitions_via_typed_api() {
+    let handle = common::spawn_test_daemon().await;
 
-    // Create a todo.
-    let create_req = IngestRequest {
-        text: "todo when:today -- finish auth refactor".to_string(),
-        source: Source::Cli,
-    };
-    let create_resp: IngestResponse = handle
+    let task = handle
         .client
-        .send(METHOD_INGEST, &create_req)
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Task,
+            title: "Finish auth refactor".into(),
+            body: String::new(),
+            status: Some(TaskStatus::Open),
+            tags: vec!["when:today".into()],
+        })
         .await
-        .expect("ingest todo");
-    let IngestResponse::Committed { entry_id, kind, .. } = create_resp;
-    assert_eq!(kind, EntryKind::Task);
+        .unwrap();
+    assert_eq!(task.status, Some(TaskStatus::Open));
 
-    // Mark it done.
-    let done_req = IngestRequest {
-        text: format!("done {entry_id}"),
-        source: Source::Cli,
-    };
-    let done_resp: IngestResponse = handle
-        .client
-        .send(METHOD_INGEST, &done_req)
-        .await
-        .expect("done");
-    let IngestResponse::Committed { .. } = done_resp;
-
-    // Verify status:done in storage.
-    let list_req = ListRequest {
-        filter: EntryFilter {
-            kind: Some(EntryKind::Task),
-            status: Some(TaskStatus::Done),
-            ..Default::default()
-        },
-        limit: None,
-    };
-    let list_resp: ListResponse = handle
-        .client
-        .send(METHOD_LIST, &list_req)
-        .await
-        .expect("list");
-    assert_eq!(list_resp.entries.len(), 1, "expected exactly one done todo");
-    assert_eq!(list_resp.entries[0].id, entry_id);
-}
-
-#[tokio::test]
-async fn todo_block_then_unblock() {
-    let mut handle = common::spawn_test_daemon().await;
-
-    let create_req = IngestRequest {
-        text: "todo -- blocked task".to_string(),
-        source: Source::Cli,
-    };
-    let IngestResponse::Committed { entry_id, .. } = handle
-        .client
-        .send(METHOD_INGEST, &create_req)
-        .await
-        .expect("ingest");
-
-    // Block it.
-    let block_resp: IngestResponse = handle
-        .client
-        .send(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("block {entry_id}"),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("block");
-    let IngestResponse::Committed { .. } = block_resp;
-
-    // Verify blocked.
-    let list_resp: ListResponse = handle
-        .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    status: Some(TaskStatus::Blocked),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
-        .await
-        .expect("list blocked");
-    assert_eq!(list_resp.entries.len(), 1);
-
-    // Unblock it.
-    handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("unblock {entry_id}"),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("unblock");
-
-    // Verify open again.
-    let open_resp: ListResponse = handle
-        .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    status: Some(TaskStatus::Open),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
-        .await
-        .expect("list open");
-    assert_eq!(open_resp.entries.len(), 1);
-}
-
-#[tokio::test]
-async fn lifecycle_on_wrong_kind_returns_error() {
-    let mut handle = common::spawn_test_daemon().await;
-
-    // Create an idea (not lifecycle-bearing).
-    let IngestResponse::Committed { entry_id, .. } = handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "idea -- explore CRDTs".to_string(),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("ingest idea");
-
-    // Attempt done on an idea — should fail.
-    let result = handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("done {entry_id}"),
-                source: Source::Cli,
-            },
-        )
-        .await;
-
-    assert!(result.is_err(), "done on Idea should return an error");
-}
-
-#[tokio::test]
-async fn lifecycle_unknown_id_returns_error() {
-    let mut handle = common::spawn_test_daemon().await;
-
-    let fake_id = uuid::Uuid::now_v7();
-    let result = handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("done {fake_id}"),
-                source: Source::Cli,
-            },
-        )
-        .await;
-
-    assert!(result.is_err(), "done on unknown id should return error");
-}
-
-#[tokio::test]
-async fn done_is_idempotent() {
-    let mut handle = common::spawn_test_daemon().await;
-
-    let IngestResponse::Committed { entry_id, .. } = handle
-        .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "todo -- idempotent task".to_string(),
-                source: Source::Cli,
-            },
-        )
-        .await
-        .expect("ingest");
-
-    for _ in 0..3 {
-        handle
+    for target in [
+        TaskStatus::Doing,
+        TaskStatus::Blocked,
+        TaskStatus::Done,
+        TaskStatus::Cancelled,
+    ] {
+        let updated = handle
             .client
-            .send::<IngestRequest, IngestResponse>(
-                METHOD_INGEST,
-                &IngestRequest {
-                    text: format!("done {entry_id}"),
-                    source: Source::Cli,
+            .update_entry(
+                &task.id.to_string(),
+                &UpdateEntryRequest {
+                    status: Some(Some(target)),
+                    ..Default::default()
                 },
             )
             .await
-            .expect("done should be idempotent");
+            .expect("status transition");
+        assert_eq!(updated.status, Some(target));
     }
 
-    // Still one entry, status done.
-    let list_resp: ListResponse = handle
+    let cancelled = handle
         .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    status: Some(TaskStatus::Done),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
+        .list_entries(&SearchQuery {
+            kind: Some(EntryKind::Task),
+            status: Some(TaskStatus::Cancelled),
+            ..Default::default()
+        })
         .await
-        .expect("list");
-    assert_eq!(list_resp.entries.len(), 1);
-    assert_eq!(list_resp.entries[0].status, Some(TaskStatus::Done));
+        .unwrap();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].id, task.id);
+}
+
+#[tokio::test]
+async fn ingest_done_and_cancel_verbs_work_with_short_prefix() {
+    let handle = common::spawn_test_daemon().await;
+
+    let IngestOutcome::Entry { entry } = handle
+        .client
+        .ingest(&IngestTextRequest {
+            text: "task when:today -- test ingest lifecycle".into(),
+            focus_project: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Entry outcome");
+    };
+
+    let prefix = &entry.id.to_string()[..18];
+    let done_out = handle
+        .client
+        .ingest(&IngestTextRequest {
+            text: format!("done {prefix}"),
+            focus_project: None,
+        })
+        .await
+        .unwrap();
+    let IngestOutcome::Entry { entry: done_entry } = done_out else {
+        panic!("expected Entry outcome");
+    };
+    assert_eq!(done_entry.status, Some(TaskStatus::Done));
 }

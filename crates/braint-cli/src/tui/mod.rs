@@ -10,7 +10,7 @@ pub mod panels;
 pub mod theme;
 pub mod utils;
 
-use braint_api::Client;
+use braint_api::BraintClient;
 use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -21,7 +21,7 @@ use std::io;
 pub use app::App;
 pub use panels::scratch::ScratchPanel;
 
-pub async fn run(client: Client) -> crate::error::Result<()> {
+pub async fn run(client: BraintClient) -> crate::error::Result<()> {
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();

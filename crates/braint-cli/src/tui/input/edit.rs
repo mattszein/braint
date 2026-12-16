@@ -1,31 +1,30 @@
-//! Edit-buffer and tag-input key handling.
+//! Edit-buffer and tag-input key handling over typed `BraintClient`.
 
 use crate::tui::app::App;
-use braint_api::Client;
-use braint_core::parse_verb;
-use braint_proto::{IngestRequest, METHOD_INGEST, Source};
+use braint_api::BraintClient;
+use braint_core::normalize_tag;
+use braint_proto::{TagPatchRequest, TaskStatus, UpdateEntryRequest};
 use crossterm::event::{KeyCode, KeyEvent};
 
-pub async fn handle_edit_buffer(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_edit_buffer(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     match key.code {
         KeyCode::Esc => {
             app.edit_buffer = None;
         }
         KeyCode::Enter => {
             if let (Some(entry), Some(buf)) = (&app.detail_entry, app.edit_buffer.take()) {
-                let text = format!("update {} -- {}", entry.id, buf);
-                let req = IngestRequest {
-                    text,
-                    source: Source::Cli,
-                };
                 match client
-                    .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                    .update_entry(
+                        &entry.id.to_string(),
+                        &UpdateEntryRequest {
+                            title: Some(buf),
+                            ..Default::default()
+                        },
+                    )
                     .await
                 {
-                    Ok(braint_proto::IngestResponse::Committed { title, .. }) => {
-                        if let Some(e) = &mut app.detail_entry {
-                            e.title = title.clone();
-                        }
+                    Ok(updated) => {
+                        app.detail_entry = Some(updated);
                         app.set_status("updated");
                     }
                     Err(e) => {
@@ -49,7 +48,7 @@ pub async fn handle_edit_buffer(app: &mut App, key: KeyEvent, client: &mut Clien
     }
 }
 
-pub async fn handle_tag_input(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_tag_input(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     match key.code {
         KeyCode::Esc => {
             app.tag_input = None;
@@ -60,41 +59,54 @@ pub async fn handle_tag_input(app: &mut App, key: KeyEvent, client: &mut Client)
                 app.tag_input.take(),
             ) {
                 let normalized = normalize_tag_input(input.trim());
-                if !normalized.is_empty() {
-                    let text = format!("tag {entry_id} {normalized}");
-                    let req = IngestRequest {
-                        text: text.clone(),
-                        source: Source::Cli,
-                    };
+                let mut add = Vec::new();
+                let mut status_update: Option<TaskStatus> = None;
+
+                for tok in normalized.split_whitespace() {
+                    if let Some(st) = tok.to_ascii_lowercase().strip_prefix("status:") {
+                        if let Ok(parsed) = st.parse::<TaskStatus>() {
+                            status_update = Some(parsed);
+                        }
+                    } else if let Some(norm) = normalize_tag(tok) {
+                        add.push(norm);
+                    }
+                }
+
+                let mut last_updated = None;
+                if let Some(st) = status_update {
                     match client
-                        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                        .update_entry(
+                            &entry_id.to_string(),
+                            &UpdateEntryRequest {
+                                status: Some(Some(st)),
+                                ..Default::default()
+                            },
+                        )
                         .await
                     {
-                        Ok(braint_proto::IngestResponse::Committed { entry_id: eid, .. }) => {
-                            app.set_status(format!("tagged: {}", &eid.to_string()[..8]));
-                            if let (Ok(inv), Some(e)) =
-                                (parse_verb(&text), app.detail_entry.as_mut())
-                            {
-                                if let Some(status) = inv.status {
-                                    e.status = Some(status);
-                                }
-                                for new_tag in &inv.add_tags {
-                                    if let Some((prefix, _)) = new_tag.split_once(':')
-                                        && prefix != "project"
-                                    {
-                                        let prefix_colon = format!("{prefix}:");
-                                        e.tags.retain(|t| !t.starts_with(&prefix_colon));
-                                    }
-                                    if !e.tags.contains(new_tag) {
-                                        e.tags.push(new_tag.clone());
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            app.set_status(format!("error: {e}"));
-                        }
+                        Ok(u) => last_updated = Some(u),
+                        Err(e) => app.set_status(format!("error: {e}")),
                     }
+                }
+                if !add.is_empty() {
+                    match client
+                        .patch_tags(
+                            &entry_id.to_string(),
+                            &TagPatchRequest {
+                                add,
+                                remove: Vec::new(),
+                            },
+                        )
+                        .await
+                    {
+                        Ok(u) => last_updated = Some(u),
+                        Err(e) => app.set_status(format!("error: {e}")),
+                    }
+                }
+
+                if let Some(u) = last_updated {
+                    app.set_status(format!("tagged: {}", &u.id.to_string()[..8]));
+                    app.detail_entry = Some(u);
                 }
             }
             app.tag_input = None;
@@ -113,7 +125,7 @@ pub async fn handle_tag_input(app: &mut App, key: KeyEvent, client: &mut Client)
     }
 }
 
-pub async fn handle_tag_remove(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_tag_remove(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     let len = app.tag_remove_items.len();
     match key.code {
         KeyCode::Esc => {
@@ -146,24 +158,20 @@ pub async fn handle_tag_remove(app: &mut App, key: KeyEvent, client: &mut Client
                     .filter_map(|&i| app.tag_remove_items.get(i).cloned())
                     .collect();
                 if let Some(entry) = &app.detail_entry {
-                    let tags_str = toggled_tags.join(" ");
-                    let text = format!("untag {} {}", entry.id, tags_str);
-                    let req = IngestRequest {
-                        text,
-                        source: Source::Cli,
-                    };
                     match client
-                        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                        .patch_tags(
+                            &entry.id.to_string(),
+                            &TagPatchRequest {
+                                add: Vec::new(),
+                                remove: toggled_tags,
+                            },
+                        )
                         .await
                     {
-                        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                            app.set_status(format!("untagged: {}", &entry_id.to_string()[..8]));
-                            if let Some(e) = &mut app.detail_entry {
-                                let toggled_set: std::collections::HashSet<String> =
-                                    toggled_tags.iter().cloned().collect();
-                                e.tags.retain(|t| !toggled_set.contains(t));
-                                app.tag_remove_items = App::build_tag_remove_items(e);
-                            }
+                        Ok(updated) => {
+                            app.set_status(format!("untagged: {}", &updated.id.to_string()[..8]));
+                            app.tag_remove_items = App::build_tag_remove_items(&updated);
+                            app.detail_entry = Some(updated);
                         }
                         Err(e) => {
                             app.set_status(format!("error: {e}"));

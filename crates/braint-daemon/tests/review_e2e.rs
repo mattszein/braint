@@ -1,108 +1,88 @@
 mod common;
 
 use braint_proto::{
-    EntryFilter, EntryKind, IngestRequest, IngestResponse, ListRequest, ListResponse,
-    METHOD_INGEST, METHOD_LIST, Source, TaskStatus,
+    CreateEntryRequest, EntryKind, Hlc, SearchQuery, TaskStatus, UpdateEntryRequest,
 };
 
-/// done tasks appear in review (since_ms filter + status:done)
 #[tokio::test]
-async fn review_lists_done_tasks_since_threshold() {
-    let mut handle = common::spawn_test_daemon().await;
+async fn review_lists_done_tasks_since_hlc_threshold() {
+    let handle = common::spawn_test_daemon().await;
 
-    // Create and complete a task.
-    let IngestResponse::Committed { entry_id, .. } = handle
+    let task = handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "task -- finish something important".to_string(),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Task,
+            title: "Finish something important".into(),
+            body: String::new(),
+            status: Some(TaskStatus::Open),
+            tags: vec![],
+        })
         .await
-        .expect("ingest task");
+        .unwrap();
 
     handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: format!("done {entry_id}"),
-                source: Source::Cli,
+        .update_entry(
+            &task.id.to_string(),
+            &UpdateEntryRequest {
+                status: Some(Some(TaskStatus::Done)),
+                ..Default::default()
             },
         )
         .await
-        .expect("mark done");
+        .unwrap();
 
-    // Query: done tasks modified since 1 ms ago — should find our task.
-    let threshold = std::time::SystemTime::now()
+    let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_millis() as u64
-        - 60_000; // 1 minute ago
+        .as_millis() as u64;
+    let threshold = Hlc::pack(now_ms.saturating_sub(60_000), 0);
 
-    let resp: ListResponse = handle
+    let done = handle
         .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    status: Some(TaskStatus::Done),
-                    since_ms: Some(threshold),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
+        .list_entries(&SearchQuery {
+            kind: Some(EntryKind::Task),
+            status: Some(TaskStatus::Done),
+            since_hlc: Some(threshold),
+            ..Default::default()
+        })
         .await
         .expect("list review");
 
-    assert_eq!(resp.entries.len(), 1);
-    assert_eq!(resp.entries[0].id, entry_id);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].id, task.id);
 }
 
-/// since_ms in far future returns nothing
 #[tokio::test]
-async fn review_empty_when_since_ms_in_future() {
-    let mut handle = common::spawn_test_daemon().await;
+async fn review_empty_when_since_hlc_in_future() {
+    let handle = common::spawn_test_daemon().await;
 
     handle
         .client
-        .send::<IngestRequest, IngestResponse>(
-            METHOD_INGEST,
-            &IngestRequest {
-                text: "task -- future task".to_string(),
-                source: Source::Cli,
-            },
-        )
+        .create_entry(&CreateEntryRequest {
+            kind: EntryKind::Task,
+            title: "Future check".into(),
+            body: String::new(),
+            status: Some(TaskStatus::Done),
+            tags: vec![],
+        })
         .await
         .unwrap();
 
-    let far_future = std::time::SystemTime::now()
+    let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_millis() as u64
-        + 999_999_999;
+        .as_millis() as u64;
+    let far_future = Hlc::pack(now_ms + 999_999_999, 0);
 
-    let resp: ListResponse = handle
+    let entries = handle
         .client
-        .send(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    since_ms: Some(far_future),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
+        .list_entries(&SearchQuery {
+            since_hlc: Some(far_future),
+            ..Default::default()
+        })
         .await
         .unwrap();
 
-    assert!(
-        resp.entries.is_empty(),
-        "nothing created after far future threshold"
-    );
+    assert!(entries.is_empty());
 }

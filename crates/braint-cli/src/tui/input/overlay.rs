@@ -1,22 +1,22 @@
-//! Overlay key handling (detail, delete-confirm, review).
+//! Overlay key handling (detail, delete-confirm, review, link) over typed `BraintClient`.
 
 use crate::tui::app::{App, ReviewLens};
-use braint_api::Client;
+use braint_api::BraintClient;
 use braint_proto::{
-    EntryFilter, EntryKind, IngestRequest, LinkDirection, LinkRequest, LinkResponse, ListRequest,
-    ListResponse, METHOD_INGEST, METHOD_LINK, METHOD_LIST, Source, TaskStatus,
+    CreateLinkRequest, EntityId, EntryKind, Hlc, LinkDirection, SearchQuery, TaskStatus,
+    UpdateEntryRequest,
 };
 use crossterm::event::{KeyCode, KeyEvent};
 
 pub async fn handle_detail(
     app: &mut App,
     key: KeyEvent,
-    client: &mut Client,
+    client: &mut BraintClient,
 ) -> crate::error::Result<()> {
     let is_todo = app
         .detail_entry
         .as_ref()
-        .map(|e| e.kind == braint_proto::EntryKind::Task)
+        .map(|e| e.kind == EntryKind::Task)
         .unwrap_or(false);
 
     match key.code {
@@ -34,13 +34,13 @@ pub async fn handle_detail(
             }
         }
         KeyCode::Char('d') if is_todo => {
-            run_lifecycle_on_detail(app, client, "done").await;
+            run_lifecycle_on_detail(app, client, TaskStatus::Done).await;
         }
         KeyCode::Char('c') if is_todo => {
-            run_lifecycle_on_detail(app, client, "cancel").await;
+            run_lifecycle_on_detail(app, client, TaskStatus::Cancelled).await;
         }
         KeyCode::Char('b') if is_todo => {
-            run_lifecycle_on_detail(app, client, "block").await;
+            run_lifecycle_on_detail(app, client, TaskStatus::Blocked).await;
         }
         KeyCode::Char('+') => {
             app.tag_input = Some(String::new());
@@ -67,19 +67,11 @@ pub async fn handle_detail(
     Ok(())
 }
 
-pub async fn handle_delete_confirm(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_delete_confirm(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     match key.code {
         KeyCode::Char('y') => {
             if let Some(entry) = app.detail_entry.take() {
-                let text = format!("delete {}", entry.id);
-                let req = IngestRequest {
-                    text,
-                    source: Source::Cli,
-                };
-                match client
-                    .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
-                    .await
-                {
+                match client.delete_entry(&entry.id.to_string()).await {
                     Ok(_) => app.set_status("deleted"),
                     Err(e) => app.set_status(format!("error: {e}")),
                 }
@@ -93,7 +85,7 @@ pub async fn handle_delete_confirm(app: &mut App, key: KeyEvent, client: &mut Cl
     }
 }
 
-pub async fn handle_review(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_review(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     match key.code {
         KeyCode::Esc => {
             app.review_open = false;
@@ -122,28 +114,22 @@ pub async fn handle_review(app: &mut App, key: KeyEvent, client: &mut Client) {
     }
 }
 
-pub async fn load_review(app: &mut App, client: &mut Client) {
-    let since = app.review_lens.since_ms();
-    if let Ok(resp) = client
-        .send::<ListRequest, ListResponse>(
-            METHOD_LIST,
-            &ListRequest {
-                filter: EntryFilter {
-                    kind: Some(EntryKind::Task),
-                    status: Some(TaskStatus::Done),
-                    since_ms: Some(since),
-                    ..Default::default()
-                },
-                limit: None,
-            },
-        )
+pub async fn load_review(app: &mut App, client: &mut BraintClient) {
+    let since_ms = app.review_lens.since_ms();
+    if let Ok(entries) = client
+        .list_entries(&SearchQuery {
+            kind: Some(EntryKind::Task),
+            status: Some(TaskStatus::Done),
+            since_hlc: Some(Hlc::pack(since_ms, 0)),
+            ..Default::default()
+        })
         .await
     {
-        app.review_entries = resp.entries;
+        app.review_entries = entries;
     }
 }
 
-pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     let detail_id = app.detail_entry.as_ref().map(|e| e.id);
     let query = app.link_target_query.to_lowercase();
     let candidates: Vec<_> = app
@@ -166,7 +152,7 @@ pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut Clie
                 app.detail_entry.as_ref().map(|e| e.id),
                 candidates.get(app.link_target_cursor),
             ) {
-                let dir = [
+                let direction = [
                     LinkDirection::RelatesTo,
                     LinkDirection::ParentOf,
                     LinkDirection::ChildOf,
@@ -176,19 +162,13 @@ pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut Clie
                 .get(app.link_type_cursor)
                 .copied()
                 .unwrap_or(LinkDirection::RelatesTo);
-                let (link_type, swap) = dir.to_canonical();
-                let (req_from, req_to) = if swap {
-                    (to_entry.id, from)
-                } else {
-                    (from, to_entry.id)
-                };
-                let req = LinkRequest {
-                    from: req_from,
-                    to: req_to,
-                    link_type,
-                };
+
                 match client
-                    .send::<LinkRequest, LinkResponse>(METHOD_LINK, &req)
+                    .add_link(&CreateLinkRequest {
+                        from: EntityId::from(from),
+                        to: EntityId::from(to_entry.id),
+                        direction,
+                    })
                     .await
                 {
                     Ok(_) => app.set_status(format!("linked to {}", &to_entry.id.to_string()[..8])),
@@ -232,38 +212,43 @@ pub async fn handle_link_overlay(app: &mut App, key: KeyEvent, client: &mut Clie
     }
 }
 
-async fn run_lifecycle_on_detail(app: &mut App, client: &mut Client, verb: &str) {
+async fn run_lifecycle_on_detail(app: &mut App, client: &mut BraintClient, status: TaskStatus) {
     let entry_id = app.detail_entry.as_ref().map(|e| e.id);
-    let id = match entry_id {
-        Some(id) if !id.0.is_nil() => id,
-        _ => {
-            app.set_status("no entry in detail");
-            return;
-        }
+    let Some(id) = entry_id.filter(|id| !id.0.is_nil()) else {
+        app.set_status("no entry in detail");
+        return;
     };
-    super::normal::send_lifecycle(app, client, verb, id).await;
+    super::normal::send_status(app, client, id, status).await;
+    if let Ok(updated) = client.get_entry(&id.to_string()).await {
+        app.detail_entry = Some(updated);
+    }
 }
 
-async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
+async fn cycle_kind_on_detail(app: &mut App, client: &mut BraintClient) {
     let (id, current_kind) = match &app.detail_entry {
         Some(e) => (e.id, e.kind),
         None => return,
     };
     let new_kind = next_kind(current_kind);
-    let text = format!("retype {} {}", id, kind_str(new_kind));
-    let req = IngestRequest {
-        text,
-        source: Source::Cli,
+    let new_status = if new_kind == EntryKind::Task {
+        Some(Some(TaskStatus::Open))
+    } else {
+        Some(None)
     };
     match client
-        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+        .update_entry(
+            &id.to_string(),
+            &UpdateEntryRequest {
+                kind: Some(new_kind),
+                status: new_status,
+                ..Default::default()
+            },
+        )
         .await
     {
-        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-            app.set_status(format!("retyped: {}", &entry_id.to_string()[..8]));
-            if let Some(e) = &mut app.detail_entry {
-                e.kind = new_kind;
-            }
+        Ok(updated) => {
+            app.set_status(format!("retyped: {}", &updated.id.to_string()[..8]));
+            app.detail_entry = Some(updated);
         }
         Err(e) => {
             app.set_status(format!("error: {e}"));
@@ -271,18 +256,10 @@ async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
     }
 }
 
-fn next_kind(kind: braint_proto::EntryKind) -> braint_proto::EntryKind {
+fn next_kind(kind: EntryKind) -> EntryKind {
     match kind {
-        braint_proto::EntryKind::Idea => braint_proto::EntryKind::Task,
-        braint_proto::EntryKind::Task => braint_proto::EntryKind::Note,
-        braint_proto::EntryKind::Note => braint_proto::EntryKind::Idea,
-    }
-}
-
-fn kind_str(kind: braint_proto::EntryKind) -> &'static str {
-    match kind {
-        braint_proto::EntryKind::Idea => "idea",
-        braint_proto::EntryKind::Task => "task",
-        braint_proto::EntryKind::Note => "note",
+        EntryKind::Idea => EntryKind::Task,
+        EntryKind::Task => EntryKind::Note,
+        EntryKind::Note => EntryKind::Idea,
     }
 }

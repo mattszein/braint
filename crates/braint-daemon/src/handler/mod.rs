@@ -1,10 +1,3 @@
-//! Request dispatch — method name to handler module.
-//!
-//! Each public module exposes free async functions that accept `&DaemonState`.
+//! Request handlers — human shorthand ingest and domain mutations.
 
-pub mod crud;
 pub mod ingest;
-pub mod link;
-pub mod list;
-pub mod mutate;
-pub mod subscribe;

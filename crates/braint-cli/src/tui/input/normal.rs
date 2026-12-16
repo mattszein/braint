@@ -1,17 +1,21 @@
 //! Normal-mode and filter-mode key handling.
 
+use crate::config::read_focus;
 use crate::tui::app::{App, AppView, Mode, PanelFocus};
 use crate::tui::effects::EffectId;
-use braint_api::Client;
+use braint_api::BraintClient;
 use braint_core::parse_verb;
-use braint_proto::{EntryKind, IngestRequest, METHOD_INGEST, Source};
+use braint_proto::{
+    EntryId, EntryKind, IngestOutcome, IngestTextRequest, TagPatchRequest, TaskStatus,
+    UpdateEntryRequest,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Returns `true` if the app should quit.
 pub async fn handle(
     app: &mut App,
     key: KeyEvent,
-    client: &mut Client,
+    client: &mut BraintClient,
 ) -> crate::error::Result<bool> {
     // Global keys.
     match key.code {
@@ -75,7 +79,7 @@ pub async fn handle(
 async fn handle_inspector(
     app: &mut App,
     key: KeyEvent,
-    client: &mut Client,
+    client: &mut BraintClient,
 ) -> crate::error::Result<bool> {
     // Panel navigation (Ctrl+h/l/j/k).
     match key.code {
@@ -129,13 +133,13 @@ async fn handle_inspector(
                 app.prev_inspector_tab();
             }
             KeyCode::Char('d') if left_cursor_is_todo(app) => {
-                run_lifecycle_left(app, client, "done").await;
+                run_lifecycle_left(app, client, TaskStatus::Done).await;
             }
             KeyCode::Char('c') if left_cursor_is_todo(app) => {
-                run_lifecycle_left(app, client, "cancel").await;
+                run_lifecycle_left(app, client, TaskStatus::Cancelled).await;
             }
             KeyCode::Char('b') if left_cursor_is_todo(app) => {
-                run_lifecycle_left(app, client, "block").await;
+                run_lifecycle_left(app, client, TaskStatus::Blocked).await;
             }
             KeyCode::Enter => {
                 let entry = {
@@ -172,9 +176,9 @@ async fn handle_inspector(
             KeyCode::Char('w') => {
                 app.tasks.date_filter = app.tasks.date_filter.next();
             }
-            KeyCode::Char('d') => run_lifecycle_today(app, client, "done").await,
-            KeyCode::Char('c') => run_lifecycle_today(app, client, "cancel").await,
-            KeyCode::Char('b') => run_lifecycle_today(app, client, "block").await,
+            KeyCode::Char('d') => run_lifecycle_today(app, client, TaskStatus::Done).await,
+            KeyCode::Char('c') => run_lifecycle_today(app, client, TaskStatus::Cancelled).await,
+            KeyCode::Char('b') => run_lifecycle_today(app, client, TaskStatus::Blocked).await,
             KeyCode::Enter => {
                 if let Some(entry) = app.tasks.panel_selected_entry() {
                     app.detail_entry = Some(entry.clone());
@@ -207,7 +211,7 @@ async fn handle_inspector(
 async fn handle_week_planner(
     app: &mut App,
     key: KeyEvent,
-    client: &mut Client,
+    client: &mut BraintClient,
 ) -> crate::error::Result<bool> {
     // Panel navigation (Ctrl+h/l).
     match key.code {
@@ -272,17 +276,18 @@ async fn handle_week_planner(
             KeyCode::Char('r') => {
                 if let Some(entry) = app.week.selected_entry() {
                     let date = app.week.selected_date();
-                    let text = format!("untag {} when:{}", entry.id, date);
-                    let req = IngestRequest {
-                        text,
-                        source: Source::Cli,
-                    };
                     match client
-                        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                        .patch_tags(
+                            &entry.id.to_string(),
+                            &TagPatchRequest {
+                                add: Vec::new(),
+                                remove: vec![format!("when:{date}")],
+                            },
+                        )
                         .await
                     {
-                        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                            app.set_status(format!("removed: {}", &entry_id.to_string()[..8]));
+                        Ok(updated) => {
+                            app.set_status(format!("removed: {}", &updated.id.to_string()[..8]));
                         }
                         Err(e) => app.set_status(format!("error: {e}")),
                     }
@@ -309,7 +314,7 @@ async fn handle_week_planner(
     Ok(false)
 }
 
-pub async fn handle_assign_mode(app: &mut App, key: KeyEvent, client: &mut Client) {
+pub async fn handle_assign_mode(app: &mut App, key: KeyEvent, client: &mut BraintClient) {
     match key.code {
         KeyCode::Esc => {
             app.assign_mode = false;
@@ -321,17 +326,18 @@ pub async fn handle_assign_mode(app: &mut App, key: KeyEvent, client: &mut Clien
                     .get(app.assign_day_cursor)
                     .cloned()
                     .unwrap_or_default();
-                let text = format!("tag {} when:{}", entry.id, date);
-                let req = IngestRequest {
-                    text,
-                    source: Source::Cli,
-                };
                 match client
-                    .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+                    .patch_tags(
+                        &entry.id.to_string(),
+                        &TagPatchRequest {
+                            add: vec![format!("when:{date}")],
+                            remove: Vec::new(),
+                        },
+                    )
                     .await
                 {
-                    Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                        app.set_status(format!("assigned: {}", &entry_id.to_string()[..8]));
+                    Ok(updated) => {
+                        app.set_status(format!("assigned: {}", &updated.id.to_string()[..8]));
                     }
                     Err(e) => app.set_status(format!("error: {e}")),
                 }
@@ -351,7 +357,7 @@ pub async fn handle_assign_mode(app: &mut App, key: KeyEvent, client: &mut Clien
 pub async fn handle_command(
     app: &mut App,
     key: KeyEvent,
-    client: &mut Client,
+    client: &mut BraintClient,
 ) -> crate::error::Result<bool> {
     match key.code {
         KeyCode::Esc => {
@@ -450,7 +456,7 @@ fn left_cursor_is_todo(app: &App) -> bool {
         .unwrap_or(false)
 }
 
-async fn run_lifecycle_today(app: &mut App, client: &mut Client, verb: &str) {
+async fn run_lifecycle_today(app: &mut App, client: &mut BraintClient, status: TaskStatus) {
     let entry_id = app.tasks.panel_selected_entry().map(|e| e.id);
     let id = match entry_id {
         Some(id) if !id.0.is_nil() => id,
@@ -459,10 +465,10 @@ async fn run_lifecycle_today(app: &mut App, client: &mut Client, verb: &str) {
             return;
         }
     };
-    send_lifecycle(app, client, verb, id).await;
+    send_status(app, client, id, status).await;
 }
 
-async fn run_lifecycle_left(app: &mut App, client: &mut Client, verb: &str) {
+async fn run_lifecycle_left(app: &mut App, client: &mut BraintClient, status: TaskStatus) {
     let entry_id = {
         let visible = app.left_panel_entries();
         app.scratch
@@ -478,26 +484,31 @@ async fn run_lifecycle_left(app: &mut App, client: &mut Client, verb: &str) {
             return;
         }
     };
-    send_lifecycle(app, client, verb, id).await;
+    send_status(app, client, id, status).await;
 }
 
-pub async fn send_lifecycle(
+pub async fn send_status(
     app: &mut App,
-    client: &mut Client,
-    verb: &str,
-    id: braint_proto::EntryId,
+    client: &mut BraintClient,
+    id: EntryId,
+    status: TaskStatus,
 ) {
-    let text = format!("{verb} {id}");
-    let req = IngestRequest {
-        text,
-        source: Source::Cli,
-    };
     match client
-        .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
+        .update_entry(
+            &id.to_string(),
+            &UpdateEntryRequest {
+                status: Some(Some(status)),
+                ..Default::default()
+            },
+        )
         .await
     {
-        Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-            app.set_status(format!("{verb}: {}", &entry_id.to_string()[..8]));
+        Ok(entry) => {
+            app.set_status(format!(
+                "{}: {}",
+                status.as_str(),
+                &entry.id.to_string()[..8]
+            ));
         }
         Err(e) => {
             app.set_status(format!("error: {e}"));
@@ -505,7 +516,7 @@ pub async fn send_lifecycle(
     }
 }
 
-async fn run_command(app: &mut App, client: &mut Client, cmd: &str) -> bool {
+async fn run_command(app: &mut App, client: &mut BraintClient, cmd: &str) -> bool {
     if cmd == "q" || cmd == "quit" {
         return true;
     }
@@ -514,17 +525,24 @@ async fn run_command(app: &mut App, client: &mut Client, cmd: &str) -> bool {
             app.set_status(format!("error: {e}"));
         }
         Ok(_) => {
-            let req = IngestRequest {
+            let req = IngestTextRequest {
                 text: cmd.to_string(),
-                source: Source::Cli,
+                focus_project: read_focus(),
             };
-            match client
-                .send::<IngestRequest, braint_proto::IngestResponse>(METHOD_INGEST, &req)
-                .await
-            {
-                Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
-                    app.set_status(format!("captured: {entry_id}"));
+            match client.ingest(&req).await {
+                Ok(IngestOutcome::Entry { entry }) => {
+                    app.set_status(format!("captured: {}", &entry.id.to_string()[..8]));
                 }
+                Ok(IngestOutcome::Deleted { id, .. }) => {
+                    app.set_status(format!("deleted: {}", &id.to_string()[..8]));
+                }
+                Ok(IngestOutcome::Linked { .. }) => {
+                    app.set_status("linked");
+                }
+                Ok(IngestOutcome::Unlinked { .. }) => {
+                    app.set_status("unlinked");
+                }
+                Ok(IngestOutcome::Noop) => {}
                 Err(e) => {
                     app.set_status(format!("error: {e}"));
                 }
