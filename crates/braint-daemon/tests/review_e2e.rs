@@ -21,10 +21,7 @@ async fn review_lists_done_tasks_since_threshold() {
             },
         )
         .await
-        .expect("ingest task")
-    else {
-        panic!("expected Committed")
-    };
+        .expect("ingest task");
 
     handle
         .client

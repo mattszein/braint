@@ -1,20 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
-
-/// Source of the ingest request.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum SourceArg {
-    Cli,
-    Voice,
-}
-
-impl From<SourceArg> for braint_proto::Source {
-    fn from(s: SourceArg) -> Self {
-        match s {
-            SourceArg::Cli => Self::Cli,
-            SourceArg::Voice => Self::Voice,
-        }
-    }
-}
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "braint", about = "Personal daemon CLI")]
@@ -25,10 +9,6 @@ pub struct Cli {
     /// Output as NDJSON
     #[arg(long, global = true)]
     pub json: bool,
-
-    /// Override the source tag (default: cli)
-    #[arg(long, global = true)]
-    pub source: Option<SourceArg>,
 
     /// Override the Unix socket path
     #[arg(long, global = true)]
@@ -61,16 +41,6 @@ pub enum Command {
     Capture {
         /// The text to ingest
         text: String,
-    },
-    /// Confirm a pending voice entry
-    Confirm {
-        /// The pending entry UUID
-        pending_id: String,
-    },
-    /// Cancel a pending voice entry
-    Cancel {
-        /// The pending entry UUID
-        pending_id: String,
     },
     /// Mark a todo as done
     Done {

@@ -2,11 +2,11 @@ use braint_proto::{
     JsonRpcRequest, JsonRpcResponse, METHOD_SUBSCRIBE, SubscribeRequest, SubscribeResponse,
     SubscriptionId,
 };
-use interprocess::local_socket::tokio::prelude::*;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 struct OutboundRequest {
@@ -24,15 +24,11 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(path: &str) -> crate::error::Result<Self> {
-        use interprocess::local_socket::GenericFilePath;
-        let name = path
-            .to_fs_name::<GenericFilePath>()
-            .map_err(|e| crate::error::ClientError::DaemonUnreachable(e.to_string()))?;
-        let stream = LocalSocketStream::connect(name)
+        let stream = tokio::net::UnixStream::connect(path)
             .await
             .map_err(|e| crate::error::ClientError::DaemonUnreachable(e.to_string()))?;
 
-        let (read_half, write_half) = stream.split();
+        let (read_half, write_half) = stream.into_split();
 
         let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Vec<u8>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -127,25 +123,27 @@ impl Client {
     }
 }
 
-// Re-export read/write frame from the framing module for use in tasks below.
-use crate::framing::{read_frame, write_frame};
-
-type ReadHalf = interprocess::local_socket::tokio::RecvHalf;
-type WriteHalf = interprocess::local_socket::tokio::SendHalf;
+type ReadHalf = tokio::net::unix::OwnedReadHalf;
+type WriteHalf = tokio::net::unix::OwnedWriteHalf;
 
 async fn reader_task(
-    mut read_half: ReadHalf,
+    read_half: ReadHalf,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Vec<u8>>>>>,
     subs: Arc<Mutex<HashMap<String, mpsc::Sender<Vec<u8>>>>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
+    let mut lines = BufReader::new(read_half).lines();
     loop {
         tokio::select! {
-            frame = read_frame(&mut read_half) => {
-                match frame {
-                    Err(_) => break,
-                    Ok(bytes) => {
-                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            line = lines.next_line() => {
+                match line {
+                    Ok(None) | Err(_) => break,
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                            let bytes = line.into_bytes();
                             if v.get("id").is_some() {
                                 // It's a response — route by id
                                 if let Some(id) = v["id"].as_i64() {
@@ -173,11 +171,12 @@ async fn reader_task(
 }
 
 async fn writer_task(
-    mut write_half: WriteHalf,
+    write_half: WriteHalf,
     mut rx: mpsc::Receiver<OutboundRequest>,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Vec<u8>>>>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
+    let mut writer = BufWriter::new(write_half);
     loop {
         tokio::select! {
             req = rx.recv() => {
@@ -185,7 +184,10 @@ async fn writer_task(
                     None => break,
                     Some(req) => {
                         pending.lock().await.insert(req.id, req.reply_tx);
-                        if write_frame(&mut write_half, &req.bytes).await.is_err() {
+                        if writer.write_all(&req.bytes).await.is_err()
+                            || writer.write_all(b"\n").await.is_err()
+                            || writer.flush().await.is_err()
+                        {
                             break;
                         }
                     }

@@ -34,14 +34,8 @@ async fn link_and_list_roundtrip() {
         .await
         .expect("ingest B");
 
-    let id_a = match a {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        _ => panic!("expected Committed for A"),
-    };
-    let id_b = match b {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        _ => panic!("expected Committed for B"),
-    };
+    let IngestResponse::Committed { entry_id: id_a, .. } = a;
+    let IngestResponse::Committed { entry_id: id_b, .. } = b;
 
     // Link A → B as relates_to.
     let _link: LinkResponse = handle
@@ -104,14 +98,8 @@ async fn unlink_removes_link() {
         .await
         .unwrap();
 
-    let id_a = match a {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        _ => panic!(),
-    };
-    let id_b = match b {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        _ => panic!(),
-    };
+    let IngestResponse::Committed { entry_id: id_a, .. } = a;
+    let IngestResponse::Committed { entry_id: id_b, .. } = b;
 
     handle
         .client
@@ -169,10 +157,7 @@ async fn link_unknown_entry_returns_error() {
         )
         .await
         .unwrap();
-    let id_a = match a {
-        IngestResponse::Committed { entry_id, .. } => entry_id,
-        _ => panic!(),
-    };
+    let IngestResponse::Committed { entry_id: id_a, .. } = a;
     let fake_id = braint_proto::EntryId(uuid::Uuid::now_v7());
 
     let result = handle

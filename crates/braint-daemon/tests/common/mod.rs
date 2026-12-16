@@ -1,4 +1,4 @@
-use braint_client::Client;
+use braint_api::Client;
 use braint_core::Clock;
 use braint_daemon::{
     config::DaemonConfig,
@@ -7,9 +7,8 @@ use braint_daemon::{
     storage::Storage,
 };
 use braint_proto::DeviceId;
-use interprocess::local_socket::tokio::prelude::*;
-use interprocess::local_socket::{GenericFilePath, ListenerOptions};
 use std::path::PathBuf;
+use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
 pub struct TestDaemonHandle {
@@ -45,16 +44,13 @@ pub async fn spawn_test_daemon_with_plugins(plugin_dirs: Vec<PathBuf>) -> TestDa
         db_path: db_path.clone(),
         data_dir: tempdir.path().to_path_buf(),
         device_id_path: tempdir.path().join("device_id"),
-        pending_ttl_secs: 60,
         max_subs_per_conn: 32,
         plugin_dirs,
     };
 
     let state = DaemonState::new(storage, clock, device_id, config, plugins);
 
-    let socket_str = socket_path.to_string_lossy().to_string();
-    let name = socket_str.to_fs_name::<GenericFilePath>().unwrap();
-    let listener = ListenerOptions::new().name(name).create_tokio().unwrap();
+    let listener = UnixListener::bind(&socket_path).unwrap();
 
     let task = tokio::spawn(async move {
         let _ = server::run(listener, state).await;

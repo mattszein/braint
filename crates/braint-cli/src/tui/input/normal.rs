@@ -2,7 +2,7 @@
 
 use crate::tui::app::{App, AppView, Mode, PanelFocus};
 use crate::tui::effects::EffectId;
-use braint_client::Client;
+use braint_api::Client;
 use braint_core::parse_verb;
 use braint_proto::{EntryKind, IngestRequest, METHOD_INGEST, Source};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -284,7 +284,6 @@ async fn handle_week_planner(
                         Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
                             app.set_status(format!("removed: {}", &entry_id.to_string()[..8]));
                         }
-                        Ok(_) => {}
                         Err(e) => app.set_status(format!("error: {e}")),
                     }
                 }
@@ -334,7 +333,6 @@ pub async fn handle_assign_mode(app: &mut App, key: KeyEvent, client: &mut Clien
                     Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
                         app.set_status(format!("assigned: {}", &entry_id.to_string()[..8]));
                     }
-                    Ok(_) => {}
                     Err(e) => app.set_status(format!("error: {e}")),
                 }
             }
@@ -501,7 +499,6 @@ pub async fn send_lifecycle(
         Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
             app.set_status(format!("{verb}: {}", &entry_id.to_string()[..8]));
         }
-        Ok(_) => {}
         Err(e) => {
             app.set_status(format!("error: {e}"));
         }
@@ -527,9 +524,6 @@ async fn run_command(app: &mut App, client: &mut Client, cmd: &str) -> bool {
             {
                 Ok(braint_proto::IngestResponse::Committed { entry_id, .. }) => {
                     app.set_status(format!("captured: {entry_id}"));
-                }
-                Ok(braint_proto::IngestResponse::Pending { pending_id, .. }) => {
-                    app.set_status(format!("pending: {pending_id}"));
                 }
                 Err(e) => {
                     app.set_status(format!("error: {e}"));

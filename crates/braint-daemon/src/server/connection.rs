@@ -1,47 +1,52 @@
-//! Per-connection handler: reads frames, dispatches methods, writes responses and notifications.
+//! Per-connection handler: reads NDJSON lines, dispatches methods, writes responses and notifications.
 
 use crate::{handler, server::state::DaemonState, subscription::ConnectionId};
-use braint_client::framing::{read_frame, write_frame};
 use braint_proto::{
-    CancelRequest, ConfirmRequest, IngestRequest, JsonRpcError, JsonRpcResponse, LinkRequest,
-    ListActivityRequest, ListLinksRequest, ListRequest, METHOD_CANCEL, METHOD_CONFIRM,
-    METHOD_INGEST, METHOD_LINK, METHOD_LIST, METHOD_LIST_ACTIVITY, METHOD_LIST_LINKS,
-    METHOD_SUBSCRIBE, METHOD_UNLINK, METHOD_UNSUBSCRIBE, SubscribeRequest, UnlinkRequest,
-    UnsubscribeRequest,
+    IngestRequest, JsonRpcError, JsonRpcResponse, LinkRequest, ListActivityRequest,
+    ListLinksRequest, ListRequest, METHOD_INGEST, METHOD_LINK, METHOD_LIST, METHOD_LIST_ACTIVITY,
+    METHOD_LIST_LINKS, METHOD_SUBSCRIBE, METHOD_UNLINK, METHOD_UNSUBSCRIBE, SubscribeRequest,
+    UnlinkRequest, UnsubscribeRequest,
 };
-use interprocess::local_socket::tokio::prelude::*;
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 /// Drive a single client connection to completion.
 ///
-/// Reads length-prefixed JSON-RPC frames, dispatches to the appropriate handler,
-/// and writes responses. Outbound subscription notifications are multiplexed via
-/// an internal channel and written between request/response cycles.
-pub async fn handle_connection(
-    stream: LocalSocketStream,
-    state: DaemonState,
-) -> anyhow::Result<()> {
+/// Reads newline-delimited JSON-RPC (NDJSON) lines, dispatches to the appropriate
+/// handler, and writes responses. Outbound subscription notifications are multiplexed
+/// via an internal channel and written between request/response cycles.
+pub async fn handle_connection(stream: UnixStream, state: DaemonState) -> anyhow::Result<()> {
     let connection_id = ConnectionId::generate();
-    let (mut reader, mut writer) = stream.split();
+    let (reader, writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let mut writer = BufWriter::new(writer);
 
     // Channel for outbound notifications from subscriptions to this connection's writer.
     let (notify_tx, mut notify_rx) = mpsc::channel::<Vec<u8>>(1024);
 
     loop {
         tokio::select! {
-            frame_result = read_frame(&mut reader) => {
-                match frame_result {
-                    Ok(frame) => {
-                        let response_bytes = dispatch(&frame, &state, connection_id, &notify_tx).await;
-                        write_frame(&mut writer, &response_bytes).await?;
+            line_result = lines.next_line() => {
+                match line_result {
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let response_bytes = dispatch(line.as_bytes(), &state, connection_id, &notify_tx).await;
+                        writer.write_all(&response_bytes).await?;
+                        writer.write_all(b"\n").await?;
+                        writer.flush().await?;
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Ok(None) => break,
                     Err(e) => return Err(e.into()),
                 }
             }
             Some(notif_bytes) = notify_rx.recv() => {
-                write_frame(&mut writer, &notif_bytes).await?;
+                writer.write_all(&notif_bytes).await?;
+                writer.write_all(b"\n").await?;
+                writer.flush().await?;
             }
         }
     }
@@ -50,14 +55,14 @@ pub async fn handle_connection(
     Ok(())
 }
 
-/// Deserialise and route a single JSON-RPC frame to its handler. Always returns serialised bytes.
+/// Deserialise and route a single JSON-RPC line to its handler. Always returns serialised bytes.
 async fn dispatch(
-    frame: &[u8],
+    line: &[u8],
     state: &DaemonState,
     connection_id: ConnectionId,
     notify_tx: &mpsc::Sender<Vec<u8>>,
 ) -> Vec<u8> {
-    let request: braint_proto::JsonRpcRequest<Value> = match serde_json::from_slice(frame) {
+    let request: braint_proto::JsonRpcRequest<Value> = match serde_json::from_slice(line) {
         Ok(r) => r,
         Err(e) => {
             let err = JsonRpcResponse::<Value>::err(
@@ -101,14 +106,6 @@ async fn dispatch(
         METHOD_INGEST => {
             let req = parse_params!(IngestRequest);
             respond!(handler::ingest::handle(state, req).await)
-        }
-        METHOD_CONFIRM => {
-            let req = parse_params!(ConfirmRequest);
-            respond!(handler::confirm::handle_confirm(state, req).await)
-        }
-        METHOD_CANCEL => {
-            let req = parse_params!(CancelRequest);
-            respond!(handler::confirm::handle_cancel(state, req).await)
         }
         METHOD_SUBSCRIBE => {
             let req = parse_params!(SubscribeRequest);

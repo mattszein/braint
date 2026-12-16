@@ -1,7 +1,7 @@
 //! CLI handler for `tasks list`.
 
 use crate::output::OutputMode;
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{
     EntryFilter, EntryKind, ListRequest, ListResponse, METHOD_LIST, PrincipalTag, ProjectId,
 };

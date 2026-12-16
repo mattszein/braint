@@ -5,7 +5,7 @@ pub mod normal;
 pub mod overlay;
 
 use crate::tui::app::{App, Mode};
-use braint_client::Client;
+use braint_api::Client;
 use crossterm::event::KeyEvent;
 
 /// Returns `true` if the app should quit.

@@ -10,7 +10,7 @@ pub mod panels;
 pub mod theme;
 pub mod utils;
 
-use braint_client::Client;
+use braint_api::Client;
 use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},

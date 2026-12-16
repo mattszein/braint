@@ -21,13 +21,13 @@ braint/
 │   ├── ARCHITECTURE.md
 │   └── PLAN.md
 ├── crates/
-│   ├── braint-proto/       # Wire DTOs, IDs, Hlc, SyncOp, shared framing (no I/O, no async)
+│   ├── braint-proto/       # Wire DTOs, IDs, Hlc, SyncOp (no I/O, no async)
 │   ├── braint-core/        # Pure domain logic: AtomicU64 HLC, verb parser, CRDT merge, recurrence (no tokio, no SQLite)
 │   ├── braint-storage/     # SQLite (WAL + FTS5), migrations, writer actor thread, sync_ops (reusable on mobile)
 │   ├── braint-sync/        # Peer watermarks, push/pull op exchange, hybrid sync engine
 │   ├── braint-api/         # Typed async HTTP/WS client for CLI, TUI, Desktop/Web Dioxus
 │   ├── braint-daemon/      # Host binary (braintd): axum, /mcp (rmcp), plugins, scheduler, doc providers
-│   ├── braint-plugin-sdk/  # Subprocess plugin builder (--manifest, stdio JSON-RPC)
+│   ├── braint-plugin-sdk/  # Subprocess plugin builder (--manifest, NDJSON JSON-RPC over stdio)
 │   ├── braint-cli/         # Terminal binary (braint): simplified CLI + redesigned ratatui TUI
 │   └── braint-app/         # Dioxus GUI (Desktop/Web via braint-api; Mobile via embedded storage+sync)
 └── AGENTS.md

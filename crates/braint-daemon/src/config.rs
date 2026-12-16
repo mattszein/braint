@@ -17,8 +17,6 @@ pub struct DaemonConfig {
     pub data_dir: PathBuf,
     /// Path where the persistent device UUID is stored.
     pub device_id_path: PathBuf,
-    /// How long a pending voice confirmation lives before it expires (seconds).
-    pub pending_ttl_secs: u64,
     /// Maximum number of active subscriptions allowed per connection.
     pub max_subs_per_conn: usize,
     /// Directories to scan for plugin executables. Defaults to empty (no plugins).
@@ -44,7 +42,6 @@ impl DaemonConfig {
             db_path: data_dir.join("braint.db"),
             device_id_path: data_dir.join("device_id"),
             data_dir,
-            pending_ttl_secs: 60,
             max_subs_per_conn: 32,
             plugin_dirs: Vec::new(),
         }

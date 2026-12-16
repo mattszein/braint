@@ -1,7 +1,7 @@
 //! Overlay key handling (detail, delete-confirm, review).
 
 use crate::tui::app::{App, ReviewLens};
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{
     EntryFilter, EntryKind, IngestRequest, LinkRequest, LinkResponse, LinkType, ListRequest,
     ListResponse, METHOD_INGEST, METHOD_LINK, METHOD_LIST, PrincipalTag, Source,
@@ -259,7 +259,6 @@ async fn cycle_kind_on_detail(app: &mut App, client: &mut Client) {
                 e.kind = new_kind;
             }
         }
-        Ok(_) => {}
         Err(e) => {
             app.set_status(format!("error: {e}"));
         }

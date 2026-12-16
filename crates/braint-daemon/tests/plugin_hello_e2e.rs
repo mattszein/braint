@@ -37,13 +37,9 @@ async fn hello_plugin_routes_and_responds() {
 
     let resp: IngestResponse = handle.client.send(METHOD_INGEST, &req).await.unwrap();
 
-    match resp {
-        IngestResponse::Committed { kind, body, .. } => {
-            assert_eq!(kind, EntryKind::Idea);
-            assert_eq!(body, "hello world");
-        }
-        IngestResponse::Pending { .. } => panic!("expected Committed, got Pending"),
-    }
+    let IngestResponse::Committed { kind, body, .. } = resp;
+    assert_eq!(kind, EntryKind::Idea);
+    assert_eq!(body, "hello world");
 }
 
 /// A bare `hello` (no argument) should produce `body = "hello"`.
@@ -59,10 +55,6 @@ async fn hello_plugin_empty_body() {
 
     let resp: IngestResponse = handle.client.send(METHOD_INGEST, &req).await.unwrap();
 
-    match resp {
-        IngestResponse::Committed { body, .. } => {
-            assert_eq!(body, "hello");
-        }
-        IngestResponse::Pending { .. } => panic!("expected Committed, got Pending"),
-    }
+    let IngestResponse::Committed { body, .. } = resp;
+    assert_eq!(body, "hello");
 }

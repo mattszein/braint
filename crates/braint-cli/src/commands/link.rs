@@ -2,7 +2,7 @@
 
 use crate::error::{CliError, Result};
 use crate::output::OutputMode;
-use braint_client::Client;
+use braint_api::Client;
 use braint_proto::{
     EntryId, LinkRequest, LinkType, ListLinksRequest, ListLinksResponse, METHOD_LINK,
     METHOD_LIST_LINKS, METHOD_UNLINK, UnlinkRequest,
