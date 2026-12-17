@@ -83,6 +83,12 @@ pub async fn handle(
         return Ok(false);
     }
 
+    // Activity panel toggle (`A`)
+    if km.activity.matches(key) {
+        app.toggle_activity();
+        return Ok(false);
+    }
+
     // Week Planner toggle (`W`)
     if km.week.matches(key) {
         match app.view {
@@ -96,17 +102,16 @@ pub async fn handle(
             }
         }
         app.ensure_cache();
-        app.trigger_focus_change();
         return Ok(false);
     }
 
     // Primary view tabs 1..4
-    if km.tab_scratch.matches(key) {
-        app.set_main_tab(MainTab::Scratch);
-        return Ok(false);
-    }
     if km.tab_tasks.matches(key) {
         app.set_main_tab(MainTab::Tasks);
+        return Ok(false);
+    }
+    if km.tab_ideas.matches(key) {
+        app.set_main_tab(MainTab::Ideas);
         return Ok(false);
     }
     if km.tab_notes.matches(key) {
@@ -157,15 +162,15 @@ async fn handle_core_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
         KeyCode::Char('h') | KeyCode::Left if app.pane_focus != PaneFocus::Sidebar => {
             app.pane_focus = match app.pane_focus {
                 PaneFocus::Main => PaneFocus::Sidebar,
-                PaneFocus::Preview | PaneFocus::Activity => PaneFocus::Main,
+                PaneFocus::Preview => PaneFocus::Main,
                 other => other,
             };
-            app.trigger_focus_change();
             return;
         }
-        KeyCode::Char('l') | KeyCode::Right if app.pane_focus == PaneFocus::Sidebar => {
+        KeyCode::Char('l') | KeyCode::Right
+            if matches!(app.pane_focus, PaneFocus::Sidebar | PaneFocus::Activity) =>
+        {
             app.pane_focus = PaneFocus::Main;
-            app.trigger_focus_change();
             return;
         }
         KeyCode::Char(']') => {
@@ -189,7 +194,6 @@ async fn handle_core_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
                 app.sidebar_filter = item.to_filter();
                 app.mark_dirty();
                 app.pane_focus = PaneFocus::Main;
-                app.trigger_focus_change();
             }
         }
         return;
@@ -216,14 +220,6 @@ async fn handle_core_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
             }
             _ => {}
         }
-    }
-    if app.main_tab == MainTab::Notes
-        && app.pane_focus == PaneFocus::Main
-        && key.code == KeyCode::Char('m')
-    {
-        app.notes_filter = app.notes_filter.next();
-        app.mark_dirty();
-        return;
     }
 
     // Lifecycle batch/single actions
@@ -296,7 +292,6 @@ async fn handle_core_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
     if key.code == KeyCode::Enter {
         if app.main_tab == MainTab::Documents {
             app.pane_focus = PaneFocus::Preview;
-            app.trigger_focus_change();
         } else if let Some(entry) = app.selected_entry().cloned() {
             let links = client
                 .list_links(&entry.id.to_string())
@@ -319,7 +314,6 @@ async fn handle_core_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
             app.mark_dirty();
         } else if app.pane_focus != PaneFocus::Main {
             app.pane_focus = PaneFocus::Main;
-            app.trigger_focus_change();
         }
     }
 }
@@ -343,7 +337,6 @@ async fn handle_week_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
         KeyCode::Esc => {
             app.view = WorkspaceView::Core;
             app.pane_focus = PaneFocus::Main;
-            app.trigger_focus_change();
             return;
         }
         _ => {}
@@ -362,7 +355,6 @@ async fn handle_week_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 app.pane_focus = PaneFocus::WeekGrid;
-                app.trigger_focus_change();
             }
             KeyCode::Enter => {
                 if let Some(entry) = app.selected_entry().cloned() {
@@ -389,7 +381,6 @@ async fn handle_week_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
                         app.week_selected_row = if len == 0 { None } else { Some(0) };
                     } else {
                         app.pane_focus = PaneFocus::Pool;
-                        app.trigger_focus_change();
                     }
                 }
                 KeyCode::Char('l') | KeyCode::Right => {
@@ -520,14 +511,10 @@ pub async fn handle_footer_input(
 pub fn open_quick_capture(app: &mut App) {
     let default_kind = match app.main_tab {
         MainTab::Tasks => EntryKind::Task,
+        MainTab::Ideas | MainTab::Documents => EntryKind::Idea,
         MainTab::Notes => EntryKind::Note,
-        MainTab::Scratch | MainTab::Documents => EntryKind::Idea,
     };
-    let default_project = if app.main_tab == MainTab::Scratch {
-        None
-    } else {
-        app.active_project_context()
-    };
+    let default_project = app.active_project_context();
     let default_when = if default_kind == EntryKind::Task {
         "today"
     } else {

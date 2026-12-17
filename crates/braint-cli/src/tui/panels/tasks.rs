@@ -1,14 +1,14 @@
 //! Tasks & Today panel — renders cached tasks including pinned `scope:always` items.
 
-use crate::tui::app::App;
-use crate::tui::panels::{render_entry_badges, render_panel_empty};
+use crate::tui::app::{App, PaneFocus};
+use crate::tui::panels::{list_highlight_style, render_entry_badges, render_panel_empty};
 use crate::tui::theme;
 use crate::tui::utils::{entry_status, truncate_str};
 use braint_proto::Entry;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{List, ListItem, Paragraph},
 };
@@ -151,12 +151,10 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
 
             let mut spans = vec![Span::raw(" ")];
             spans.extend(render_entry_badges(
-                e,
-                is_pinned,
                 app.selected_ids.contains(&e.id),
+                is_pinned,
                 has_selection,
                 accent,
-                secondary,
             ));
             spans.push(Span::styled(glyph, Style::default().fg(glyph_color)));
             spans.push(Span::raw(" "));
@@ -178,13 +176,10 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         })
         .collect();
 
+    let (hl_style, hl_sym) = list_highlight_style(app.pane_focus == PaneFocus::Main, &app.theme);
     let list = List::new(items)
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶ ");
+        .highlight_style(hl_style)
+        .highlight_symbol(hl_sym);
 
     f.render_stateful_widget(list, list_area, &mut app.tasks_state);
 }

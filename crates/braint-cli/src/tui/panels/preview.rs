@@ -1,15 +1,16 @@
-//! Context preview panel — shows full Entry details + Links OR Document content preview.
+//! Context preview cards — separate Info Header card and scrollable Content/Body card.
 
-use crate::tui::app::{App, SelectedItem};
+use crate::tui::app::{App, PaneFocus, SelectedItem};
+use crate::tui::layout::pane_block;
 use crate::tui::theme;
 use crate::tui::utils::{entry_status, truncate_str};
-use braint_proto::{EntityId, Entry, EntryLink};
+use braint_proto::{DocumentRef, EntityId, Entry, EntryLink};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
 
 pub fn render(app: &App, f: &mut Frame, area: Rect) {
@@ -17,20 +18,24 @@ pub fn render(app: &App, f: &mut Frame, area: Rect) {
         return;
     }
 
+    let focused = app.pane_focus == PaneFocus::Preview;
     match app.selected_item() {
-        Some(SelectedItem::Entry(entry)) => render_entry_preview(app, entry, f, area),
-        Some(SelectedItem::Document(doc)) => render_document_preview(app, doc, f, area),
+        Some(SelectedItem::Entry(entry)) => render_entry_cards(app, entry, focused, f, area),
+        Some(SelectedItem::Document(doc)) => render_document_cards(app, doc, focused, f, area),
         None => {
+            let block = pane_block(" Preview ".to_string(), focused, &app.theme);
+            let inner = block.inner(area);
+            f.render_widget(block, area);
             f.render_widget(
                 Paragraph::new("  Select an entry or document to inspect.")
                     .style(Style::default().fg(Color::DarkGray)),
-                area,
+                inner,
             );
         }
     }
 }
 
-fn render_entry_preview(app: &App, entry: &Entry, f: &mut Frame, area: Rect) {
+fn render_entry_cards(app: &App, entry: &Entry, focused: bool, f: &mut Frame, area: Rect) {
     let status_str = entry_status(entry);
     let glyph = theme::status_glyph(status_str);
     let glyph_color = app.theme.status_color(status_str);
@@ -43,7 +48,7 @@ fn render_entry_preview(app: &App, entry: &Entry, f: &mut Frame, area: Rect) {
         projs.join(", ")
     };
 
-    let mut lines: Vec<Line> = vec![
+    let mut info_lines: Vec<Line> = vec![
         Line::from(vec![
             Span::raw(" "),
             Span::styled(glyph, Style::default().fg(glyph_color)),
@@ -55,7 +60,7 @@ fn render_entry_preview(app: &App, entry: &Entry, f: &mut Frame, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!(" · {} · {}", entry.id.short(), proj_str),
+                format!(" · {proj_str}"),
                 Style::default().fg(Color::DarkGray),
             ),
         ]),
@@ -76,35 +81,61 @@ fn render_entry_preview(app: &App, entry: &Entry, f: &mut Frame, area: Rect) {
             tag_spans.push(Span::styled(format!(" {t} "), style));
             tag_spans.push(Span::raw(" "));
         }
-        lines.push(Line::from(tag_spans));
+        info_lines.push(Line::from(tag_spans));
     }
 
-    if !entry.body.is_empty() {
-        lines.push(Line::from(""));
+    let info_height = (info_lines.len() as u16 + 2)
+        .min(area.height.saturating_sub(4).max(3))
+        .max(3);
+    let cards = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(info_height), Constraint::Min(0)])
+        .split(area);
+
+    let info_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.border_dim))
+        .title(format!(" Entry Info · {} ", entry.id.short()))
+        .title_style(Style::default().fg(Color::Gray));
+    f.render_widget(
+        Paragraph::new(info_lines)
+            .wrap(Wrap { trim: false })
+            .block(info_block),
+        cards[0],
+    );
+
+    let mut content_lines: Vec<Line> = Vec::new();
+    if entry.body.is_empty() {
+        content_lines.push(Line::from(Span::styled(
+            " (no body — press Enter then [E] to add body)",
+            Style::default().fg(Color::DarkGray),
+        )));
+    } else {
         for b_line in entry.body.lines() {
-            lines.push(Line::from(format!(" {b_line}")));
+            content_lines.push(Line::from(format!(" {b_line}")));
         }
     }
 
     if app.preview.loading {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
+        content_lines.push(Line::from(""));
+        content_lines.push(Line::from(Span::styled(
             " Loading links...",
             Style::default().fg(Color::DarkGray),
         )));
     } else if !app.preview.links.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
+        content_lines.push(Line::from(""));
+        content_lines.push(Line::from(Span::styled(
             format!(" Links ({})", app.preview.links.len()),
             Style::default()
                 .fg(app.theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         let self_eid = EntityId::from(entry.id);
-        let w = area.width.saturating_sub(4) as usize;
+        let w = cards[1].width.saturating_sub(4) as usize;
         for link in &app.preview.links {
             let (label, target_label) = describe_link(app, self_eid, link);
-            lines.push(Line::from(vec![
+            content_lines.push(Line::from(vec![
                 Span::styled(
                     format!("  {label} "),
                     Style::default().fg(app.theme.secondary),
@@ -118,21 +149,21 @@ fn render_entry_preview(app: &App, entry: &Entry, f: &mut Frame, area: Rect) {
     }
 
     if !app.preview.linked_doc_snippets.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
+        content_lines.push(Line::from(""));
+        content_lines.push(Line::from(Span::styled(
             " Linked Document Snippets",
             Style::default()
                 .fg(app.theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         for (doc, snippet) in &app.preview.linked_doc_snippets {
-            lines.push(Line::from(Span::styled(
+            content_lines.push(Line::from(Span::styled(
                 format!("  [{}] {}", doc.provider, doc.title),
                 Style::default().fg(Color::Yellow),
             )));
             if !snippet.is_empty() {
                 for l in snippet.lines().take(3) {
-                    lines.push(Line::from(Span::styled(
+                    content_lines.push(Line::from(Span::styled(
                         format!("    {l}"),
                         Style::default().fg(Color::DarkGray),
                     )));
@@ -141,17 +172,28 @@ fn render_entry_preview(app: &App, entry: &Entry, f: &mut Frame, area: Rect) {
         }
     }
 
+    let scroll_suffix = if app.preview.scroll > 0 {
+        format!(" (line {})", app.preview.scroll + 1)
+    } else {
+        String::new()
+    };
+    let content_block = pane_block(
+        format!(" Body & Links{scroll_suffix} "),
+        focused,
+        &app.theme,
+    );
     let scroll = app.preview.scroll.min(u16::MAX as usize) as u16;
     f.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(content_lines)
             .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        area,
+            .scroll((scroll, 0))
+            .block(content_block),
+        cards[1],
     );
 }
 
-fn render_document_preview(app: &App, doc: &braint_proto::DocumentRef, f: &mut Frame, area: Rect) {
-    let mut lines = vec![
+fn render_document_cards(app: &App, doc: &DocumentRef, focused: bool, f: &mut Frame, area: Rect) {
+    let mut info_lines = vec![
         Line::from(vec![
             Span::raw(" "),
             Span::styled(
@@ -162,7 +204,11 @@ fn render_document_preview(app: &App, doc: &braint_proto::DocumentRef, f: &mut F
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!(" · {} · {}", doc.id.short(), doc.mime_type),
+                format!(
+                    "  {} · updated {}",
+                    doc.mime_type,
+                    theme::time_ago(doc.updated_hlc.physical_ms())
+                ),
                 Style::default().fg(Color::DarkGray),
             ),
         ]),
@@ -177,18 +223,17 @@ fn render_document_preview(app: &App, doc: &braint_proto::DocumentRef, f: &mut F
     ];
 
     if !app.preview.links.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(" Linked Entries ({})", app.preview.links.len()),
+        let self_eid = EntityId::from(doc.id);
+        let w = area.width.saturating_sub(6) as usize;
+        info_lines.push(Line::from(Span::styled(
+            format!(" Linked ({}):", app.preview.links.len()),
             Style::default()
                 .fg(app.theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
-        let self_eid = EntityId::from(doc.id);
-        let w = area.width.saturating_sub(4) as usize;
-        for link in &app.preview.links {
+        for link in app.preview.links.iter().take(2) {
             let (label, target_label) = describe_link(app, self_eid, link);
-            lines.push(Line::from(vec![
+            info_lines.push(Line::from(vec![
                 Span::styled(
                     format!("  {label} "),
                     Style::default().fg(app.theme.secondary),
@@ -201,18 +246,37 @@ fn render_document_preview(app: &App, doc: &braint_proto::DocumentRef, f: &mut F
         }
     }
 
-    lines.push(Line::from(Span::styled(
-        " ──────────────────────────────────",
-        Style::default().fg(Color::DarkGray),
-    )));
+    let max_top = (area.height / 2).max(4);
+    let info_height = (info_lines.len() as u16 + 2)
+        .min(max_top)
+        .min(area.height.saturating_sub(4).max(3));
 
+    let cards = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(info_height), Constraint::Min(0)])
+        .split(area);
+
+    let info_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.border_dim))
+        .title(format!(" Document Info · {} ", doc.id.short()))
+        .title_style(Style::default().fg(Color::Gray));
+    f.render_widget(
+        Paragraph::new(info_lines)
+            .wrap(Wrap { trim: false })
+            .block(info_block),
+        cards[0],
+    );
+
+    let mut content_lines: Vec<Line> = Vec::new();
     if app.preview.loading {
-        lines.push(Line::from(Span::styled(
+        content_lines.push(Line::from(Span::styled(
             " Loading document content...",
             Style::default().fg(Color::DarkGray),
         )));
     } else if let Some(err) = &app.preview.error {
-        lines.push(Line::from(Span::styled(
+        content_lines.push(Line::from(Span::styled(
             format!(" Preview error: {err}"),
             Style::default().fg(Color::Red),
         )));
@@ -227,25 +291,37 @@ fn render_document_preview(app: &App, doc: &braint_proto::DocumentRef, f: &mut F
             } else {
                 Style::default()
             };
-            lines.push(Line::from(Span::styled(format!(" {content_line}"), style)));
+            content_lines.push(Line::from(Span::styled(format!(" {content_line}"), style)));
         }
     } else if !doc.summary.is_empty() {
         for sum_line in doc.summary.lines() {
-            lines.push(Line::from(format!(" {sum_line}")));
+            content_lines.push(Line::from(format!(" {sum_line}")));
         }
     } else {
-        lines.push(Line::from(Span::styled(
-            " (no content preview loaded)",
+        content_lines.push(Line::from(Span::styled(
+            " (empty document)",
             Style::default().fg(Color::DarkGray),
         )));
     }
 
+    let scroll_suffix = if app.preview.scroll > 0 {
+        format!(" (line {})", app.preview.scroll + 1)
+    } else {
+        String::new()
+    };
+    let doc_label = truncate_str(&doc.title, cards[1].width.saturating_sub(20) as usize);
+    let content_block = pane_block(
+        format!(" Content · {doc_label}{scroll_suffix} "),
+        focused,
+        &app.theme,
+    );
     let scroll = app.preview.scroll.min(u16::MAX as usize) as u16;
     f.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(content_lines)
             .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        area,
+            .scroll((scroll, 0))
+            .block(content_block),
+        cards[1],
     );
 }
 

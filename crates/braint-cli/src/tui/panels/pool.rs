@@ -1,13 +1,13 @@
 //! Unassigned task pool — renders cached `pool_indices` from `App`.
 
-use crate::tui::app::App;
-use crate::tui::panels::render_panel_empty;
+use crate::tui::app::{App, PaneFocus};
+use crate::tui::panels::{list_highlight_style, render_panel_empty};
 use crate::tui::theme;
 use crate::tui::utils::{entry_status, truncate_str};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{List, ListItem},
 };
@@ -38,13 +38,10 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         })
         .collect();
 
+    let (hl_style, hl_sym) = list_highlight_style(app.pane_focus == PaneFocus::Pool, &app.theme);
     let list = List::new(items)
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶ ");
+        .highlight_style(hl_style)
+        .highlight_symbol(hl_sym);
 
     f.render_stateful_widget(list, area, &mut app.pool_state);
 }

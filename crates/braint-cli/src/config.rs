@@ -59,10 +59,12 @@ pub struct TuiKeybindsConfig {
     pub select: String,
     pub next_pane: String,
     pub prev_pane: String,
-    pub tab_scratch: String,
     pub tab_tasks: String,
+    #[serde(alias = "tab_scratch")]
+    pub tab_ideas: String,
     pub tab_notes: String,
     pub tab_docs: String,
+    pub activity: String,
 }
 
 impl Default for TuiKeybindsConfig {
@@ -88,10 +90,11 @@ impl Default for TuiKeybindsConfig {
             select: "Space".to_string(),
             next_pane: "Tab".to_string(),
             prev_pane: "BackTab".to_string(),
-            tab_scratch: "1".to_string(),
-            tab_tasks: "2".to_string(),
+            tab_tasks: "1".to_string(),
+            tab_ideas: "2".to_string(),
             tab_notes: "3".to_string(),
             tab_docs: "4".to_string(),
+            activity: "A".to_string(),
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Cached view models rebuilt only when dirty — eliminates per-frame filtering and lowercasing.
 
-use super::{NotesKindFilter, SidebarFilter};
+use super::SidebarFilter;
 use crate::tui::panels::tasks::{DateFilter, StatusFilter};
 use crate::tui::panels::week::{current_week_dates, date_col_index, position_of};
 use crate::tui::utils::{
@@ -87,9 +87,11 @@ pub struct ViewCache {
     pub dirty: bool,
     pub rebuild_count: u64,
     pub projects: Vec<SidebarEntry>,
-    pub scratch_indices: Vec<usize>,
+    pub untriaged_count: usize,
     pub task_indices: Vec<usize>,
     pub pinned_task_count: usize,
+    pub idea_indices: Vec<usize>,
+    pub pinned_idea_count: usize,
     pub note_indices: Vec<usize>,
     pub pinned_note_count: usize,
     pub doc_indices: Vec<usize>,
@@ -104,9 +106,11 @@ impl Default for ViewCache {
             dirty: true,
             rebuild_count: 0,
             projects: Vec::new(),
-            scratch_indices: Vec::new(),
+            untriaged_count: 0,
             task_indices: Vec::new(),
             pinned_task_count: 0,
+            idea_indices: Vec::new(),
+            pinned_idea_count: 0,
             note_indices: Vec::new(),
             pinned_note_count: 0,
             doc_indices: Vec::new(),
@@ -125,7 +129,6 @@ pub struct CacheInputs<'a> {
     pub focus_project: Option<&'a str>,
     pub status_filter: StatusFilter,
     pub date_filter: DateFilter,
-    pub notes_filter: NotesKindFilter,
     pub search_query: &'a str,
     pub tag_filter: &'a str,
     pub week_offset: isize,
@@ -149,12 +152,18 @@ impl ViewCache {
         let mut scratch_total = 0usize;
 
         for e in input.entries {
-            let projs = e.projects();
+            let mut projs: Vec<String> = e
+                .projects()
+                .into_iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect();
+            projs.sort();
+            projs.dedup();
             if projs.is_empty() {
                 scratch_total += 1;
             } else {
                 for p in projs {
-                    *proj_counts.entry(p.to_ascii_lowercase()).or_insert(0) += 1;
+                    *proj_counts.entry(p).or_insert(0) += 1;
                 }
             }
         }
@@ -178,6 +187,7 @@ impl ViewCache {
             proj_counts.entry(focus.to_ascii_lowercase()).or_insert(0);
         }
 
+        self.untriaged_count = scratch_total;
         self.projects.clear();
         self.projects.push(SidebarEntry {
             kind: SidebarKind::All,
@@ -213,15 +223,26 @@ impl ViewCache {
             e.projects().iter().any(|p| p.eq_ignore_ascii_case(proj))
         };
 
-        // 2. Scratch: truly untriaged entries (no project: tag).
-        self.scratch_indices.clear();
-        for (idx, e) in input.entries.iter().enumerate() {
-            if e.first_project().is_none() && entry_matches_text_and_tags(e) {
-                self.scratch_indices.push(idx);
-            }
-        }
+        let route_by_sidebar =
+            |e: &Entry, pinned: &mut Vec<usize>, regular: &mut Vec<usize>, idx: usize| match input
+                .sidebar_filter
+            {
+                SidebarFilter::All => regular.push(idx),
+                SidebarFilter::Scratch => {
+                    if e.first_project().is_none() {
+                        regular.push(idx);
+                    }
+                }
+                SidebarFilter::Project(proj) => {
+                    if entry_belongs_to_project(e, proj) {
+                        regular.push(idx);
+                    } else if is_scope_always(e) {
+                        pinned.push(idx);
+                    }
+                }
+            };
 
-        // 3. Tasks: filtered by status, date, sidebar, with `scope:always` pinned when viewing a project.
+        // 2. Tasks: filtered by status, date, sidebar, with `scope:always` pinned.
         self.task_indices.clear();
         self.pinned_task_count = 0;
         let mut regular_tasks = Vec::new();
@@ -238,53 +259,33 @@ impl ViewCache {
             if !entry_matches_text_and_tags(e) {
                 continue;
             }
-            match input.sidebar_filter {
-                SidebarFilter::All => regular_tasks.push(idx),
-                SidebarFilter::Scratch => {
-                    if e.first_project().is_none() {
-                        regular_tasks.push(idx);
-                    }
-                }
-                SidebarFilter::Project(proj) => {
-                    if entry_belongs_to_project(e, proj) {
-                        regular_tasks.push(idx);
-                    } else if is_scope_always(e) {
-                        self.task_indices.push(idx);
-                    }
-                }
-            }
+            route_by_sidebar(e, &mut self.task_indices, &mut regular_tasks, idx);
         }
         self.pinned_task_count = self.task_indices.len();
         self.task_indices.extend(regular_tasks);
 
-        // 4. Notes & Triaged Ideas.
+        // 3. Ideas: filtered by sidebar (untriaged ideas show in Scratch & All; project-tagged ideas show in all matching projects).
+        self.idea_indices.clear();
+        self.pinned_idea_count = 0;
+        let mut regular_ideas = Vec::new();
+        for (idx, e) in input.entries.iter().enumerate() {
+            if e.kind != EntryKind::Idea || !entry_matches_text_and_tags(e) {
+                continue;
+            }
+            route_by_sidebar(e, &mut self.idea_indices, &mut regular_ideas, idx);
+        }
+        self.pinned_idea_count = self.idea_indices.len();
+        self.idea_indices.extend(regular_ideas);
+
+        // 4. Notes: pure EntryKind::Note filtered by sidebar.
         self.note_indices.clear();
         self.pinned_note_count = 0;
         let mut regular_notes = Vec::new();
         for (idx, e) in input.entries.iter().enumerate() {
-            let kind_ok = match input.notes_filter {
-                NotesKindFilter::All => e.kind == EntryKind::Note || e.kind == EntryKind::Idea,
-                NotesKindFilter::Notes => e.kind == EntryKind::Note,
-                NotesKindFilter::Ideas => e.kind == EntryKind::Idea,
-            };
-            if !kind_ok || !entry_matches_text_and_tags(e) {
+            if e.kind != EntryKind::Note || !entry_matches_text_and_tags(e) {
                 continue;
             }
-            match input.sidebar_filter {
-                SidebarFilter::All => regular_notes.push(idx),
-                SidebarFilter::Scratch => {
-                    if e.first_project().is_none() {
-                        regular_notes.push(idx);
-                    }
-                }
-                SidebarFilter::Project(proj) => {
-                    if entry_belongs_to_project(e, proj) {
-                        regular_notes.push(idx);
-                    } else if is_scope_always(e) {
-                        self.note_indices.push(idx);
-                    }
-                }
-            }
+            route_by_sidebar(e, &mut self.note_indices, &mut regular_notes, idx);
         }
         self.pinned_note_count = self.note_indices.len();
         self.note_indices.extend(regular_notes);
@@ -366,8 +367,8 @@ impl ViewCache {
         }
 
         self.tab_counts = [
-            self.scratch_indices.len(),
             self.task_indices.len(),
+            self.idea_indices.len(),
             self.note_indices.len(),
             self.doc_indices.len(),
         ];

@@ -1,7 +1,8 @@
 //! Projects & Focus Lens sidebar panel.
 
-use crate::tui::app::App;
 use crate::tui::app::cache::SidebarKind;
+use crate::tui::app::{App, PaneFocus};
+use crate::tui::panels::list_highlight_style;
 use crate::tui::utils::truncate_str;
 use ratatui::{
     Frame,
@@ -19,6 +20,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
     let width = area.width as usize;
     let accent = app.theme.accent;
     let secondary = app.theme.secondary;
+    let focused = app.pane_focus == PaneFocus::Sidebar;
 
     let items: Vec<ListItem> = app
         .cache
@@ -63,13 +65,10 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         })
         .collect();
 
+    let (hl_style, hl_sym) = list_highlight_style(focused, &app.theme);
     let list = List::new(items)
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶");
+        .highlight_style(hl_style)
+        .highlight_symbol(hl_sym);
 
     f.render_stateful_widget(list, area, &mut app.sidebar_state);
 }

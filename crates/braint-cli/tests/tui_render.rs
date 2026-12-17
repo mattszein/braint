@@ -58,9 +58,9 @@ fn make_doc(provider: &str, uri: &str, title: &str) -> DocumentRef {
 }
 
 #[test]
-fn initial_render_is_stable() {
+fn initial_render_is_stable_and_activity_is_hidden_by_default() {
     let mut app = App::new();
-    let rendered = render_to_string(&mut app, 110, 30);
+    let rendered = render_to_string(&mut app, 115, 30);
 
     assert!(
         rendered.contains("braint"),
@@ -70,16 +70,24 @@ fn initial_render_is_stable() {
         rendered.contains("Projects"),
         "should have Projects sidebar"
     );
-    assert!(rendered.contains("Scratch(0)"), "should show Scratch tab");
+    assert!(rendered.contains("Scratch"), "sidebar should have Scratch");
     assert!(rendered.contains("Tasks(0)"), "should show Tasks tab");
+    assert!(rendered.contains("Ideas(0)"), "should show Ideas tab");
     assert!(rendered.contains("Notes(0)"), "should show Notes tab");
     assert!(rendered.contains("Docs(0)"), "should show Docs tab");
-    assert!(rendered.contains("Preview"), "should have Preview pane");
-    assert!(rendered.contains("Activity"), "should have Activity pane");
+    assert!(rendered.contains("Preview"), "should have Preview card");
+    // Activity pane is hidden on startup (`show_activity == false`).
+    assert!(!app.show_activity);
+    assert!(!rendered.contains("│ Activity "));
+
+    // Toggling activity opens it on the left column below Projects.
+    app.toggle_activity();
+    let with_act = render_to_string(&mut app, 115, 30);
+    assert!(with_act.contains("Activity"));
 }
 
 #[test]
-fn scratch_tasks_notes_docs_tabs_render() {
+fn tasks_ideas_notes_docs_tabs_and_preview_cards_render() {
     let mut app = App::new();
     app.tasks_date_filter = DateFilter::All;
 
@@ -101,30 +109,34 @@ fn scratch_tasks_notes_docs_tabs_render() {
     app.load_entries(vec![scratch_idea, task_entry, note_entry]);
     app.load_documents(vec![doc_ref]);
 
-    // Tab 1: Scratch shows only untriaged item.
-    app.set_main_tab(MainTab::Scratch);
-    let r_scratch = render_to_string(&mut app, 120, 32);
-    assert!(r_scratch.contains("Scratch(1)"));
-    assert!(r_scratch.contains("untriaged spark"));
-
-    // Tab 2: Tasks shows the project task.
+    // Tab 1: Tasks
     app.set_main_tab(MainTab::Tasks);
     let r_tasks = render_to_string(&mut app, 120, 32);
     assert!(r_tasks.contains("Tasks(1)"));
     assert!(r_tasks.contains("ship phase 4 tui"));
+    assert!(r_tasks.contains("Entry Info"));
+    assert!(r_tasks.contains("Body & Links"));
 
-    // Tab 3: Notes shows the note (and triaged/all ideas if All mode).
+    // Tab 2: Ideas (filters cleanly by sidebar Scratch vs All vs Project)
+    app.set_main_tab(MainTab::Ideas);
+    let r_ideas = render_to_string(&mut app, 120, 32);
+    assert!(r_ideas.contains("Ideas(1)"));
+    assert!(r_ideas.contains("untriaged spark"));
+
+    // Tab 3: Notes
     app.set_main_tab(MainTab::Notes);
     let r_notes = render_to_string(&mut app, 120, 32);
+    assert!(r_notes.contains("Notes(1)"));
     assert!(r_notes.contains("architecture decision record"));
 
-    // Tab 4: Docs shows the DocumentRef and preview pane.
+    // Tab 4: Docs renders distinct Document Info + Content cards
     app.set_main_tab(MainTab::Documents);
     app.preview.doc_content_lines = vec!["# Spec".into(), "Live markdown preview line.".into()];
     let r_docs = render_to_string(&mut app, 120, 32);
     assert!(r_docs.contains("Docs(1)"));
     assert!(r_docs.contains("local_fs"));
-    assert!(r_docs.contains("spec.md"));
+    assert!(r_docs.contains("Document Info"));
+    assert!(r_docs.contains("Content · spec.md"));
     assert!(r_docs.contains("Live markdown preview line."));
 }
 

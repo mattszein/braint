@@ -1,6 +1,7 @@
 //! Week panel — 7-column view (Mon–Sun) for task scheduling with ISO & legacy date matching.
 
-use crate::tui::app::App;
+use crate::tui::app::{App, PaneFocus};
+use crate::tui::panels::list_highlight_style;
 use crate::tui::theme;
 use crate::tui::utils::{entry_status, parse_when_date, truncate_str};
 use braint_proto::Entry;
@@ -8,9 +9,9 @@ use chrono::{Datelike, Local, NaiveDate, Weekday};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState},
 };
 
 /// Compute Mon–Sun `YYYY-MM-DD` strings for a given week offset (0 = this week).
@@ -135,14 +136,23 @@ pub fn render(app: &App, f: &mut Frame, area: Rect) {
             height: area.height,
         };
         let is_selected = idx == app.week_selected_col;
-        let border_color = if is_selected {
+        let grid_focused = app.pane_focus == PaneFocus::WeekGrid;
+        let border_color = if is_selected && grid_focused {
+            app.theme.border_focus
+        } else if is_selected {
             app.theme.accent
         } else {
             app.theme.border_dim
         };
+        let border_type = if is_selected && grid_focused {
+            BorderType::Thick
+        } else {
+            BorderType::Rounded
+        };
         let title = format!(" {} ", date_label(date));
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(border_type)
             .border_style(Style::default().fg(border_color))
             .title(title);
         let inner = block.inner(col_area);
@@ -168,13 +178,10 @@ pub fn render(app: &App, f: &mut Frame, area: Rect) {
         if is_selected {
             col_state.select(app.week_selected_row);
         }
+        let (hl_style, hl_sym) = list_highlight_style(grid_focused && is_selected, &app.theme);
         let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("▶ ");
+            .highlight_style(hl_style)
+            .highlight_symbol(hl_sym);
         f.render_stateful_widget(list, inner, &mut col_state);
     }
 }
