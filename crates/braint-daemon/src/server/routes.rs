@@ -24,7 +24,7 @@ use braint_proto::{
     TaskStatus, UnlinkResponse, UpdateEntryRequest, VERSION, WsEvent,
 };
 use rmcp::transport::streamable_http_server::{
-    StreamableHttpService, session::local::LocalSessionManager,
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -99,6 +99,11 @@ fn actor_from_headers(headers: &HeaderMap) -> String {
 
 /// Build the complete `axum::Router` for `braintd`.
 pub fn build_router(state: DaemonState) -> Router {
+    build_router_with_shutdown(state).0
+}
+
+/// Build the router alongside a graceful-shutdown callback for active MCP Streamable HTTP sessions.
+pub fn build_router_with_shutdown(state: DaemonState) -> (Router, impl FnOnce() + Send + 'static) {
     let auth_layer = middleware::from_fn_with_state(state.clone(), require_bearer_auth);
 
     let api_v1 = Router::new()
@@ -121,21 +126,36 @@ pub fn build_router(state: DaemonState) -> Router {
         .route("/events", get(ws_events))
         .layer(auth_layer.clone());
 
+    let mut mcp_cfg = StreamableHttpServerConfig::default();
+    if !state.config.bind.ip().is_loopback() {
+        let mut hosts = vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+            "::1".to_string(),
+            state.config.bind.ip().to_string(),
+        ];
+        hosts.dedup();
+        mcp_cfg = mcp_cfg.with_allowed_hosts(hosts);
+    }
+    let mcp_cancel = mcp_cfg.cancellation_token.clone();
+
     let mcp_state = state.clone();
     let mcp_service = StreamableHttpService::new(
         move || Ok(BraintMcpServer::new(mcp_state.clone())),
         Arc::new(LocalSessionManager::default()),
-        Default::default(),
+        mcp_cfg,
     );
     let mcp_router = Router::new()
         .fallback_service(mcp_service)
         .layer(auth_layer);
 
-    Router::new()
+    let router = Router::new()
         .route("/health", get(health))
         .nest("/api/v1", api_v1)
         .nest("/mcp", mcp_router)
-        .with_state(state)
+        .with_state(state);
+
+    (router, move || mcp_cancel.cancel())
 }
 
 async fn health(State(state): State<DaemonState>) -> Json<HealthResponse> {

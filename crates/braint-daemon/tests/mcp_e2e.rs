@@ -184,6 +184,18 @@ async fn mcp_exposes_tools_resources_and_end_to_end_ai_workflow() {
         );
     }
 
+    // Verify rmcp 3.x readOnlyHint tool annotations are published on read-only tools.
+    let search_tool = tools_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"].as_str() == Some("search_entries"))
+        .expect("search_entries tool present");
+    assert_eq!(
+        search_tool["annotations"]["readOnlyHint"].as_bool(),
+        Some(true)
+    );
+
     // 2. Verify all MCP resources & templates are advertised
     let res_resp = mcp.call("resources/list", json!({})).await;
     let res_uris: HashSet<String> = res_resp["result"]["resources"]

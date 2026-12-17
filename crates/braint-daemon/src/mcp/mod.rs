@@ -31,7 +31,7 @@ fn api_err_to_mcp(err: ApiError) -> McpError {
 fn json_tool_result<T: serde::Serialize>(val: &T) -> Result<CallToolResult, McpError> {
     let text = serde_json::to_string_pretty(val)
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    Ok(CallToolResult::success(vec![Content::text(text)]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
 fn normalize_tags_with_project(tags: Vec<String>, project: Option<String>) -> Vec<String> {
@@ -284,7 +284,10 @@ impl BraintMcpServer {
         json_tool_result(&entry)
     }
 
-    #[tool(description = "Capture a new idea entry in braint")]
+    #[tool(
+        description = "Capture a new idea entry in braint",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
     async fn create_idea(
         &self,
         Parameters(p): Parameters<CreateIdeaParams>,
@@ -293,7 +296,10 @@ impl BraintMcpServer {
             .await
     }
 
-    #[tool(description = "Create a new actionable task entry in braint")]
+    #[tool(
+        description = "Create a new actionable task entry in braint",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
     async fn create_task(
         &self,
         Parameters(p): Parameters<CreateTaskParams>,
@@ -315,7 +321,10 @@ impl BraintMcpServer {
         .await
     }
 
-    #[tool(description = "Create a new note entry in braint")]
+    #[tool(
+        description = "Create a new note entry in braint",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
     async fn create_note(
         &self,
         Parameters(p): Parameters<CreateNoteParams>,
@@ -324,7 +333,14 @@ impl BraintMcpServer {
             .await
     }
 
-    #[tool(description = "Update an existing entry's kind, title, or body")]
+    #[tool(
+        description = "Update an existing entry's kind, title, or body",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
     async fn update_entry(
         &self,
         Parameters(p): Parameters<UpdateEntryParams>,
@@ -362,7 +378,14 @@ impl BraintMcpServer {
         json_tool_result(&entry)
     }
 
-    #[tool(description = "Transition a task's status (open, doing, blocked, done, cancelled)")]
+    #[tool(
+        description = "Transition a task's status (open, doing, blocked, done, cancelled)",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
     async fn set_status(
         &self,
         Parameters(p): Parameters<SetStatusParams>,
@@ -397,7 +420,14 @@ impl BraintMcpServer {
         json_tool_result(&entry)
     }
 
-    #[tool(description = "Add or remove tags on an entry")]
+    #[tool(
+        description = "Add or remove tags on an entry",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
     async fn tag_entry(
         &self,
         Parameters(p): Parameters<TagEntryParams>,
@@ -426,7 +456,14 @@ impl BraintMcpServer {
         json_tool_result(&entry)
     }
 
-    #[tool(description = "Create a directional link between two entries or documents")]
+    #[tool(
+        description = "Create a directional link between two entries or documents",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
     async fn link_entries(
         &self,
         Parameters(p): Parameters<LinkEntriesParams>,
@@ -457,7 +494,10 @@ impl BraintMcpServer {
         json_tool_result(&link)
     }
 
-    #[tool(description = "Search active entries using FTS5 query and structured filters")]
+    #[tool(
+        description = "Search active entries using FTS5 query and structured filters",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
     async fn search_entries(
         &self,
         Parameters(p): Parameters<SearchEntriesParams>,
@@ -494,7 +534,10 @@ impl BraintMcpServer {
         json_tool_result(&entries)
     }
 
-    #[tool(description = "List tasks filtered by optional project, status, or when horizon")]
+    #[tool(
+        description = "List tasks filtered by optional project, status, or when horizon",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
     async fn list_tasks(
         &self,
         Parameters(p): Parameters<ListTasksParams>,
@@ -524,7 +567,10 @@ impl BraintMcpServer {
         json_tool_result(&entries)
     }
 
-    #[tool(description = "Break a parent task into concrete subtasks linked with parent_of")]
+    #[tool(
+        description = "Break a parent task into concrete subtasks linked with parent_of",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
     async fn breakdown_task(
         &self,
         Parameters(p): Parameters<BreakdownTaskParams>,
@@ -607,7 +653,12 @@ impl BraintMcpServer {
     }
 
     #[tool(
-        description = "Save a long-form document (Markdown, JSON, or binary) into a Document Provider and index it"
+        description = "Save a long-form document (Markdown, JSON, or binary) into a Document Provider and index it",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
     )]
     async fn save_document(
         &self,
@@ -648,7 +699,8 @@ impl BraintMcpServer {
     }
 
     #[tool(
-        description = "Read a document's metadata and content by DocumentRef ID or short prefix"
+        description = "Read a document's metadata and content by DocumentRef ID or short prefix",
+        annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn read_document(
         &self,
@@ -676,7 +728,10 @@ impl BraintMcpServer {
         json_tool_result(&payload)
     }
 
-    #[tool(description = "List indexed documents across Document Providers with optional filters")]
+    #[tool(
+        description = "List indexed documents across Document Providers with optional filters",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
     async fn list_documents(
         &self,
         Parameters(p): Parameters<ListDocumentsParams>,
@@ -696,8 +751,8 @@ impl BraintMcpServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BraintMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::new(
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
@@ -717,21 +772,18 @@ impl ServerHandler for BraintMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         let resources = vec![
-            RawResource::new("braint://today", "Today")
+            Resource::new("braint://today", "Today")
                 .with_title("Today's Tasks & Always-On Items")
                 .with_description("Active entries tagged when:today plus scope:always reminders")
-                .with_mime_type("application/json")
-                .no_annotation(),
-            RawResource::new("braint://scratch", "Scratch")
+                .with_mime_type("application/json"),
+            Resource::new("braint://scratch", "Scratch")
                 .with_title("Untriaged Scratch Buffer")
                 .with_description("Entries not yet assigned to any project:")
-                .with_mime_type("application/json")
-                .no_annotation(),
-            RawResource::new("braint://focus", "Focus")
+                .with_mime_type("application/json"),
+            Resource::new("braint://focus", "Focus")
                 .with_title("Active Focus Context")
                 .with_description("Currently focused project entries plus scope:always items")
-                .with_mime_type("application/json")
-                .no_annotation(),
+                .with_mime_type("application/json"),
         ];
         Ok(ListResourcesResult::with_all_items(resources))
     }
@@ -742,11 +794,10 @@ impl ServerHandler for BraintMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
         let templates = vec![
-            RawResourceTemplate::new("braint://projects/{name}", "Project View")
+            ResourceTemplate::new("braint://projects/{name}", "Project View")
                 .with_title("Project Entries & Linked Documents")
                 .with_description("All entries and document references belonging to project {name}")
-                .with_mime_type("application/json")
-                .no_annotation(),
+                .with_mime_type("application/json"),
         ];
         Ok(ListResourceTemplatesResult::with_all_items(templates))
     }
@@ -755,7 +806,7 @@ impl ServerHandler for BraintMcpServer {
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, McpError> {
+    ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri.as_str();
         let json_str = match uri {
             "braint://today" => {
@@ -862,6 +913,7 @@ impl ServerHandler for BraintMcpServer {
 
         Ok(ReadResourceResult::new(vec![
             ResourceContents::text(json_str, uri).with_mime_type("application/json"),
-        ]))
+        ])
+        .into())
     }
 }

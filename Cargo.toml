@@ -51,16 +51,16 @@ tachyonfx = "0.25"
 chrono = { version = "0.4", features = ["clock"] }
 chrono-tz = "0.10"
 axum = { version = "0.8", features = ["ws", "json"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.13", features = ["json", "query"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 clap_complete = "4.5"
-toml = "0.8"
+toml = "1"
 async-trait = "0.1"
-base64 = "0.22"
-notify = "8"
-object_store = { version = "0.12", features = ["aws"] }
-rmcp = { version = "1", features = ["server", "macros", "transport-streamable-http-server"] }
-sha2 = "0.10"
+base64 = "0.23"
+notify = "9"
+object_store = { version = "0.14", features = ["aws"] }
+rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
+sha2 = "0.11"
 
 [profile.release]
 panic = "abort"
