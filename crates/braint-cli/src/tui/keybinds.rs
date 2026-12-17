@@ -159,10 +159,10 @@ pub struct KeyMap {
     pub next_pane: KeyBind,
     pub prev_pane: KeyBind,
     pub tab_tasks: KeyBind,
-    pub tab_ideas: KeyBind,
     pub tab_notes: KeyBind,
     pub tab_docs: KeyBind,
     pub activity: KeyBind,
+    pub cycle_scope: KeyBind,
 }
 
 impl Default for KeyMap {
@@ -201,10 +201,10 @@ impl KeyMap {
             next_pane: p(&cfg.next_pane, &d.next_pane),
             prev_pane: p(&cfg.prev_pane, &d.prev_pane),
             tab_tasks: p(&cfg.tab_tasks, &d.tab_tasks),
-            tab_ideas: p(&cfg.tab_ideas, &d.tab_ideas),
             tab_notes: p(&cfg.tab_notes, &d.tab_notes),
             tab_docs: p(&cfg.tab_docs, &d.tab_docs),
             activity: p(&cfg.activity, &d.activity),
+            cycle_scope: p(&cfg.cycle_scope, &d.cycle_scope),
         }
     }
 }

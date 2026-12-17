@@ -25,19 +25,20 @@
 
 ## 2. Core Data Model (User View)
 
-### 2.1 Projects & Scratch
-* A **project** is any container of intent (`project:braint`, `project:homelab`, `project:apartment`).
-* Entries can belong to **multiple projects** (`project:` is a multi-valued tag).
-* Entries without a `project:` tag land in **Scratch** until triaged.
+### 2.1 Scopes, Projects & Categories (3 Orthogonal Axes)
+* **Scope** (`scope:<name>`, optional single arena): broad life/work arenas (`scope:work`, `scope:personal`, `scope:hobbies`).
+* **Project** (`project:<name>`, optional container): concrete initiatives (`project:braint`, `project:music-app`, `project:speaker-tuning`). Entries without a `project:` tag land in **Scratch** until triaged.
+* **Categories** (`category:<name>`, alias `cat:`, multi-valued): cross-cutting topics or crafts (`category:sound`, `category:apps`, `category:health`). An entry like `music-app` can live in `scope:hobbies`, `project:music-app`, with both `category:sound` and `category:apps`.
 
 ### 2.2 Core Entries
-Core entries stay lightweight so search and mobile sync are always instant:
+Core entries stay lightweight across **two core types** (`task` and `note`) so search and mobile sync are always instant:
 
 | Kind | Role | Lifecycle |
 |---|---|---|
-| **`idea`** | Raw thoughts, sparks, untriaged captures | Promoted to `task`/`note`, linked, or archived |
 | **`task`** | Actionable work | `open` → `doing` / `blocked` → `done` or `cancelled` |
-| **`note`** | Short contextual notes, snippets, references | Attached to projects, tasks, or ideas |
+| **`note`** | Thoughts, ideas (`#idea`), quick notes, snippets, references | Tagged `#idea`, organized by scope/project/category, or linked |
+
+*(The `braint idea "..."` shorthand verb creates a `note` tagged `#idea` and lands in Scratch unless `project:` is specified.)*
 
 ### 2.3 Documents (Separate from Core Entries)
 Long-form files — design specs, Markdown folders, PDFs, research reports, or assets — are **not stuffed into the core entry table**:
@@ -48,13 +49,15 @@ Long-form files — design specs, Markdown folders, PDFs, research reports, or a
 ### 2.4 Two-Tier Tags
 Tags are expected to evolve as you use the system:
 * **Principal tags** (understood by core views and schedulers):
-  * `project:<name>` — multi-valued project membership
+  * `scope:<name>` — life arena (`work`, `personal`, `hobbies`)
+  * `project:<name>` — project membership (blank = Scratch)
+  * `category:<name>` *(alias `cat:`)* — multi-valued topic/craft (`sound`, `apps`, `health`)
+  * `pin:always` *(legacy alias `scope:always`)* — surfaces item even while focused on another project or scope
   * `status:<state>` — `open`, `doing`, `blocked`, `done`, `cancelled`
   * `priority:<level>` — `low`, `normal`, `high`, `urgent`
   * `when:<horizon>` — `today`, `tomorrow`, `YYYY-MM-DD`, `week`, `someday`
   * `due:<date>` — real deadline (`YYYY-MM-DD`)
   * `repeat:<rule>` — `daily`, `weekdays`, `weekly`, `monthly`
-  * `scope:<mode>` — `project` (default) or `always` (surfaces even while focused on another project)
 * **Free tags** — anything you want (`#rust`, `#homelab`, `wellness:`, `habit:`, `energy:low`, `ai:ready`).
 * **Governance:** A tag only becomes principal when multiple core features or plugins need to query it consistently.
 
@@ -85,7 +88,7 @@ A small, consistent set of commands for humans in the CLI and TUI quick-command 
 
 ## 4. Key Capabilities
 
-* **Focus as a lens, not a wall:** Focusing on `project:braint` narrows your active view and sets default capture context, while `scope:always` items (health nudges, appointments) still surface.
+* **Focus as a lens, not a wall:** Focusing on `project:braint` or filtering by `scope:work` narrows your active view and sets default capture context, while `pin:always` items (health nudges, appointments) still surface.
 * **Breakdown:** Split any overwhelming task into 3–5 concrete linked subtasks (`parent_of`) manually, via template, or by asking an MCP AI agent.
 * **Recurring tasks:** Tasks tagged `repeat:` spawn trackable daily/weekly/monthly instances automatically, linked back to their template.
 * **Pluggable task actions:** Host plugins can watch tags/events, run background actions, attach resulting documents, and update task status.

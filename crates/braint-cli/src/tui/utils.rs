@@ -54,9 +54,9 @@ pub fn matches_today(entry: &Entry, today: NaiveDate) -> bool {
         == Some(today)
 }
 
-/// Return `true` when `entry` is pinned globally via `scope:always`.
-pub fn is_scope_always(entry: &Entry) -> bool {
-    entry.has_tag("scope:always")
+/// Return `true` when `entry` is pinned globally via `pin:always` (or legacy `scope:always`).
+pub fn is_pinned_always(entry: &Entry) -> bool {
+    entry.is_pinned_always()
 }
 
 /// Extract the project folder prefix from a document URI (e.g. `"braint/spec.md"` -> `Some("braint")`).

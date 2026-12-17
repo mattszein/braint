@@ -76,7 +76,9 @@ pub enum CaptureField {
     #[default]
     Title,
     Kind,
+    Scope,
     Project,
+    Categories,
     When,
     Tags,
     Body,
@@ -86,8 +88,10 @@ impl CaptureField {
     pub const fn next(self) -> Self {
         match self {
             Self::Title => Self::Kind,
-            Self::Kind => Self::Project,
-            Self::Project => Self::When,
+            Self::Kind => Self::Scope,
+            Self::Scope => Self::Project,
+            Self::Project => Self::Categories,
+            Self::Categories => Self::When,
             Self::When => Self::Tags,
             Self::Tags => Self::Body,
             Self::Body => Self::Title,
@@ -98,8 +102,10 @@ impl CaptureField {
         match self {
             Self::Title => Self::Body,
             Self::Kind => Self::Title,
-            Self::Project => Self::Kind,
-            Self::When => Self::Project,
+            Self::Scope => Self::Kind,
+            Self::Project => Self::Scope,
+            Self::Categories => Self::Project,
+            Self::When => Self::Categories,
             Self::Tags => Self::When,
             Self::Body => Self::Tags,
         }
@@ -110,7 +116,9 @@ impl CaptureField {
 pub struct CaptureState {
     pub kind: EntryKind,
     pub title: String,
+    pub scope: String,
     pub project: String,
+    pub categories: String,
     pub when: String,
     pub tags: String,
     pub body: String,
@@ -118,11 +126,19 @@ pub struct CaptureState {
 }
 
 impl CaptureState {
-    pub fn new(default_kind: EntryKind, default_project: Option<&str>, default_when: &str) -> Self {
+    pub fn new(
+        default_kind: EntryKind,
+        default_scope: Option<&str>,
+        default_project: Option<&str>,
+        default_category: Option<&str>,
+        default_when: &str,
+    ) -> Self {
         Self {
             kind: default_kind,
             title: String::new(),
+            scope: default_scope.unwrap_or("").to_string(),
             project: default_project.unwrap_or("").to_string(),
+            categories: default_category.unwrap_or("").to_string(),
             when: default_when.to_string(),
             tags: String::new(),
             body: String::new(),
@@ -134,7 +150,9 @@ impl CaptureState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriageSubMode {
     Overview,
+    PickScope { input: String, cursor: usize },
     PickProject { input: String, cursor: usize },
+    AddCategories(String),
     AddTags(String),
     ConfirmDrop,
 }

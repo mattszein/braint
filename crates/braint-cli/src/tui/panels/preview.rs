@@ -47,6 +47,13 @@ fn render_entry_cards(app: &App, entry: &Entry, focused: bool, f: &mut Frame, ar
     } else {
         projs.join(", ")
     };
+    let scope_str = entry.scope().unwrap_or("—");
+    let cats = entry.categories();
+    let cat_str = if cats.is_empty() {
+        String::new()
+    } else {
+        format!(" · cat:{}", cats.join(","))
+    };
 
     let mut info_lines: Vec<Line> = vec![
         Line::from(vec![
@@ -60,7 +67,7 @@ fn render_entry_cards(app: &App, entry: &Entry, focused: bool, f: &mut Frame, ar
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!(" · {proj_str}"),
+                format!(" · scope:{scope_str} · proj:{proj_str}{cat_str}"),
                 Style::default().fg(Color::DarkGray),
             ),
         ]),

@@ -1,6 +1,5 @@
 pub mod activity;
 pub mod documents;
-pub mod ideas;
 pub mod notes;
 pub mod pool;
 pub mod preview;
@@ -17,7 +16,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-/// Render multi-select checkbox and `scope:always` pin badges without allocating per-frame Strings.
+/// Render multi-select checkbox and `pin:always` badges without allocating per-frame Strings.
 pub fn render_entry_badges<'a>(
     selected: bool,
     pinned: bool,

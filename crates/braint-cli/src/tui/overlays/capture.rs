@@ -1,4 +1,4 @@
-//! Quick Capture modal (`n`) — structured entry capture (kind, title, project, when, tags, body).
+//! Quick Capture modal (`n` / `c`) — structured entry capture (kind, title, scope, project, categories, when, tags, body).
 
 use crate::tui::app::App;
 use crate::tui::app::overlay::{CaptureField, CaptureState};
@@ -15,14 +15,14 @@ use ratatui::{
 };
 
 pub fn render(app: &mut App, state: &CaptureState, f: &mut Frame, area: Rect) {
-    let popup = centered_rect(72, 18, area);
+    let popup = centered_rect(76, 20, area);
     f.render_widget(Clear, popup);
     trigger_open_effect(app, EffectId::OverlayOpen, popup);
 
     let accent = app.theme.accent;
     let secondary = app.theme.secondary;
 
-    let kind_pills = [EntryKind::Idea, EntryKind::Task, EntryKind::Note]
+    let kind_pills = [EntryKind::Task, EntryKind::Note]
         .into_iter()
         .map(|k| {
             let active = k == state.kind;
@@ -58,7 +58,7 @@ pub fn render(app: &mut App, state: &CaptureState, f: &mut Frame, area: Rect) {
             )
         };
         Line::from(vec![
-            Span::styled(format!("  {label:<9}"), label_style),
+            Span::styled(format!("  {label:<12}"), label_style),
             val_span,
         ])
     };
@@ -68,7 +68,7 @@ pub fn render(app: &mut App, state: &CaptureState, f: &mut Frame, area: Rect) {
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let mut kind_line = vec![Span::styled("  Kind:    ", kind_label_style)];
+    let mut kind_line = vec![Span::styled("  Kind:       ", kind_label_style)];
     kind_line.extend(kind_pills);
     if state.active_field == CaptureField::Kind {
         kind_line.push(Span::styled(
@@ -87,10 +87,22 @@ pub fn render(app: &mut App, state: &CaptureState, f: &mut Frame, area: Rect) {
         ),
         Line::from(kind_line),
         field_row(
+            CaptureField::Scope,
+            "Scope:",
+            &state.scope,
+            "(optional arena e.g. work, personal, hobbies)",
+        ),
+        field_row(
             CaptureField::Project,
             "Project:",
             &state.project,
             "(blank -> Scratch)",
+        ),
+        field_row(
+            CaptureField::Categories,
+            "Categories:",
+            &state.categories,
+            "(comma/space e.g. sound, apps, health)",
         ),
         field_row(
             CaptureField::When,
@@ -102,7 +114,7 @@ pub fn render(app: &mut App, state: &CaptureState, f: &mut Frame, area: Rect) {
             CaptureField::Tags,
             "Tags:",
             &state.tags,
-            "(space-separated e.g. #urgent priority:high)",
+            "(e.g. #idea #urgent pin:always priority:high)",
         ),
         field_row(
             CaptureField::Body,
@@ -112,16 +124,16 @@ pub fn render(app: &mut App, state: &CaptureState, f: &mut Frame, area: Rect) {
         ),
         Line::from(""),
         Line::from(Span::styled(
-            "  ────────────────────────────────────────────────────────────────",
+            "  ────────────────────────────────────────────────────────────────────",
             Style::default().fg(Color::DarkGray),
         )),
         Line::from(vec![
             Span::styled("  Tab/↓", Style::default().fg(secondary)),
-            Span::raw(" next field  "),
+            Span::raw(" next  "),
             Span::styled("Shift+Tab/↑", Style::default().fg(secondary)),
             Span::raw(" prev  "),
-            Span::styled("Alt+1/2/3", Style::default().fg(secondary)),
-            Span::raw(" kind  "),
+            Span::styled("Alt+1/2", Style::default().fg(secondary)),
+            Span::raw(" task/note  "),
             Span::styled("Enter", Style::default().fg(accent)),
             Span::raw(" save  "),
             Span::styled("Esc", Style::default().fg(Color::DarkGray)),

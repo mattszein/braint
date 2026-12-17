@@ -107,12 +107,12 @@ impl std::fmt::Display for EntityId {
     }
 }
 
-/// Kind of a core entry.
+/// Kind of a core entry (`task` or `note`, with legacy `"idea"` deserializing as `note`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
-    Idea,
     Task,
+    #[serde(alias = "idea")]
     Note,
 }
 
@@ -120,7 +120,6 @@ impl EntryKind {
     /// Canonical lowercase string representation.
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::Idea => "idea",
             Self::Task => "task",
             Self::Note => "note",
         }
@@ -138,9 +137,8 @@ impl FromStr for EntryKind {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "idea" => Ok(Self::Idea),
             "task" | "todo" => Ok(Self::Task),
-            "note" => Ok(Self::Note),
+            "note" | "idea" => Ok(Self::Note),
             other => Err(ParseEnumError(format!("unknown entry kind: '{other}'"))),
         }
     }
@@ -225,6 +223,29 @@ impl Entry {
             .iter()
             .filter_map(|t| t.strip_prefix("project:"))
             .find(|p| !p.is_empty())
+    }
+
+    /// Return the life/area scope (`scope:<name>`), excluding legacy `scope:always`.
+    pub fn scope(&self) -> Option<&str> {
+        self.tag_value("scope")
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("always"))
+    }
+
+    /// Return all categories (`category:<name>` or `cat:<name>`).
+    pub fn categories(&self) -> Vec<&str> {
+        self.tags
+            .iter()
+            .filter_map(|t| {
+                t.strip_prefix("category:")
+                    .or_else(|| t.strip_prefix("cat:"))
+            })
+            .filter(|c| !c.is_empty())
+            .collect()
+    }
+
+    /// Return `true` when this entry should surface globally (`pin:always` or legacy `scope:always`).
+    pub fn is_pinned_always(&self) -> bool {
+        self.has_tag("pin:always") || self.has_tag("scope:always")
     }
 
     /// Return the value for a `prefix:value` tag (e.g., `"priority"` matches `"priority:high"`).

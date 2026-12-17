@@ -100,19 +100,14 @@ fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
             app.cache.tab_counts[0],
         ),
         (
-            MainTab::Ideas,
-            app.keymap.tab_ideas.label(),
-            app.cache.tab_counts[1],
-        ),
-        (
             MainTab::Notes,
             app.keymap.tab_notes.label(),
-            app.cache.tab_counts[2],
+            app.cache.tab_counts[1],
         ),
         (
             MainTab::Documents,
             app.keymap.tab_docs.label(),
-            app.cache.tab_counts[3],
+            app.cache.tab_counts[2],
         ),
     ];
 
@@ -159,6 +154,17 @@ fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
         act_style,
     ));
 
+    if let Some(ref sc) = app.scope_filter {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(" scope:{sc} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
     if let Some(ref proj) = app.focus_project {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
@@ -179,6 +185,17 @@ fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
         spans.push(Span::styled(
             " ◇ Scratch ",
             Style::default().fg(Color::Yellow),
+        ));
+    }
+
+    if let Some(ref cat) = app.category_filter {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(" cat:{cat} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(secondary)
+                .add_modifier(Modifier::BOLD),
         ));
     }
 
@@ -220,8 +237,8 @@ fn render_core_workspace(app: &mut App, f: &mut Frame, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(20),
-            Constraint::Percentage(46),
+            Constraint::Percentage(22),
+            Constraint::Percentage(44),
             Constraint::Percentage(34),
         ])
         .split(area);
@@ -248,7 +265,7 @@ fn render_sidebar_pane(app: &mut App, f: &mut Frame, area: Rect) {
         .as_ref()
         .map(|p| format!(" ★ {p} "))
         .unwrap_or_default();
-    let block = pane_block(format!(" Projects{focus_tag}"), focused, &app.theme);
+    let block = pane_block(format!(" Organize{focus_tag}"), focused, &app.theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
     panels::sidebar::render(app, f, inner);
@@ -256,14 +273,27 @@ fn render_sidebar_pane(app: &mut App, f: &mut Frame, area: Rect) {
 
 fn render_main_pane(app: &mut App, f: &mut Frame, area: Rect) {
     let focused = app.pane_focus == PaneFocus::Main;
-    let scope_badge = match &app.sidebar_filter {
+    let scope_part = app
+        .scope_filter
+        .as_deref()
+        .map(|s| format!("scope:{s} · "))
+        .unwrap_or_default();
+    let proj_part = match &app.sidebar_filter {
         SidebarFilter::All => "All".to_string(),
         SidebarFilter::Scratch => "Scratch".to_string(),
         SidebarFilter::Project(p) => format!("project:{p}"),
     };
+    let cat_part = app
+        .category_filter
+        .as_deref()
+        .map(|c| format!(" · cat:{c}"))
+        .unwrap_or_default();
     let count = app.cache.tab_counts[app.main_tab.index()];
     let block = pane_block(
-        format!(" {} ({count}) · {scope_badge} ", app.main_tab.label()),
+        format!(
+            " {} ({count}) · {scope_part}{proj_part}{cat_part} ",
+            app.main_tab.label()
+        ),
         focused,
         &app.theme,
     );
@@ -274,7 +304,6 @@ fn render_main_pane(app: &mut App, f: &mut Frame, area: Rect) {
 
     match app.main_tab {
         MainTab::Tasks => panels::tasks::render(app, f, inner),
-        MainTab::Ideas => panels::ideas::render(app, f, inner),
         MainTab::Notes => panels::notes::render(app, f, inner),
         MainTab::Documents => panels::documents::render(app, f, inner),
     }
@@ -380,41 +409,30 @@ fn render_footer(app: &App, f: &mut Frame, area: Rect) {
     } else {
         match app.pane_focus {
             PaneFocus::Sidebar => format!(
-                " j/k select  Enter filter  [{}] Focus Lens  [{}] Activity  [{}] Main  [1-4] tabs  [{}] help  [{}] quit",
+                " j/k select  Enter filter  [{}] Scope  [{}] Focus  [{}] Activity  [1-3] tabs  [{}] help",
+                k.cycle_scope.label(),
                 k.focus.label(),
                 k.activity.label(),
-                k.next_pane.label(),
-                k.help.label(),
-                k.quit.label()
+                k.help.label()
             ),
             PaneFocus::Main => match app.main_tab {
                 MainTab::Tasks => format!(
-                    " [{}] done [{}] cancel [{}] block [{}] doing  [s] status [w] date  [{}] select  [{}] cap  [{}] activity  [{}] help",
+                    " [{}] done [{}] cancel [{}] block [{}] doing  [s] status [w] date  [{}] cap  [{}] scope  [{}] help",
                     k.done.label(),
                     k.cancel.label(),
                     k.block.label(),
                     k.doing.label(),
-                    k.select.label(),
                     k.capture.label(),
-                    k.activity.label(),
-                    k.help.label()
-                ),
-                MainTab::Ideas => format!(
-                    " [{}] triage scratch  [{}] capture  [{}] select  [{}] link  Enter detail  [{}] activity  [{}] help",
-                    k.triage.label(),
-                    k.capture.label(),
-                    k.select.label(),
-                    k.link.label(),
-                    k.activity.label(),
+                    k.cycle_scope.label(),
                     k.help.label()
                 ),
                 MainTab::Notes => format!(
-                    " [{}] capture  [{}] select  [{}] tag  [{}] link  Enter detail  [{}] activity  [{}] help",
+                    " [{}] triage scratch  [{}] capture  [{}] select  [{}] tag  [{}] link  Enter detail  [{}] help",
+                    k.triage.label(),
                     k.capture.label(),
                     k.select.label(),
                     k.tag_add.label(),
                     k.link.label(),
-                    k.activity.label(),
                     k.help.label()
                 ),
                 MainTab::Documents => format!(

@@ -34,15 +34,19 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         )),
         row(
             format!("{}-{}/Tabs", k.tab_tasks.label(), k.tab_docs.label()),
-            "switch view: Tasks / Ideas / Notes / Docs",
+            "switch view: Tasks / Notes / Docs",
         ),
         row(
             format!("{}/{}", k.next_pane.label(), k.prev_pane.label()),
-            "cycle focus pane (Projects ↔ [Activity] ↔ Main ↔ Preview)",
+            "cycle focus pane (Organize ↔ [Activity] ↔ Main ↔ Preview)",
+        ),
+        row(
+            k.cycle_scope.label(),
+            "cycle life Scope filter (All / work / personal / hobbies)",
         ),
         row(
             k.activity.label(),
-            "toggle Activity log below Projects sidebar",
+            "toggle Activity log below Organize sidebar",
         ),
         row(
             "j/k or ↑/↓".into(),
@@ -55,7 +59,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         row(k.week.label(), "toggle Week Planner view"),
         row(
             k.focus.label(),
-            "toggle Focus Lens on selected/current project (persisted)",
+            "toggle Focus Lens on selected/current project (pin:always stays visible)",
         ),
         Line::from(""),
         Line::from(Span::styled(

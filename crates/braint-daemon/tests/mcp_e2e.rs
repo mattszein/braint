@@ -240,7 +240,7 @@ async fn mcp_exposes_tools_resources_and_end_to_end_ai_workflow() {
             "create_note",
             json!({
                 "title": "Drink water",
-                "tags": ["scope:always"]
+                "tags": ["pin:always"]
             }),
         )
         .await;
@@ -378,7 +378,7 @@ async fn mcp_enforces_bearer_token_when_configured() {
     handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "Authed MCP idea".into(),
             body: String::new(),
             status: None,

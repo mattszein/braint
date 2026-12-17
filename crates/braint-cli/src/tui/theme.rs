@@ -40,7 +40,6 @@ impl Theme {
 
     pub fn kind_color(&self, kind: EntryKind) -> Color {
         match kind {
-            EntryKind::Idea => self.accent,
             EntryKind::Task => self.secondary,
             EntryKind::Note => Color::Yellow,
         }
@@ -104,7 +103,6 @@ pub fn status_glyph(status: &str) -> &'static str {
 
 pub fn kind_badge(kind: EntryKind) -> &'static str {
     match kind {
-        EntryKind::Idea => "idea",
         EntryKind::Task => "task",
         EntryKind::Note => "note",
     }

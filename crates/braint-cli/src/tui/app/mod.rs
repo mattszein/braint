@@ -32,7 +32,6 @@ pub enum WorkspaceView {
 pub enum MainTab {
     #[default]
     Tasks,
-    Ideas,
     Notes,
     Documents,
 }
@@ -41,16 +40,14 @@ impl MainTab {
     pub const fn index(self) -> usize {
         match self {
             Self::Tasks => 0,
-            Self::Ideas => 1,
-            Self::Notes => 2,
-            Self::Documents => 3,
+            Self::Notes => 1,
+            Self::Documents => 2,
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Tasks => "Tasks",
-            Self::Ideas => "Ideas",
             Self::Notes => "Notes",
             Self::Documents => "Docs",
         }
@@ -58,8 +55,7 @@ impl MainTab {
 
     pub const fn next(self) -> Self {
         match self {
-            Self::Tasks => Self::Ideas,
-            Self::Ideas => Self::Notes,
+            Self::Tasks => Self::Notes,
             Self::Notes => Self::Documents,
             Self::Documents => Self::Tasks,
         }
@@ -68,8 +64,7 @@ impl MainTab {
     pub const fn prev(self) -> Self {
         match self {
             Self::Tasks => Self::Documents,
-            Self::Ideas => Self::Tasks,
-            Self::Notes => Self::Ideas,
+            Self::Notes => Self::Tasks,
             Self::Documents => Self::Notes,
         }
     }
@@ -120,14 +115,15 @@ pub struct App {
     pub documents: Vec<DocumentRef>,
     pub doc_linked_projects: BTreeMap<DocumentRefId, HashSet<String>>,
 
+    pub scope_filter: Option<String>,
     pub sidebar_filter: SidebarFilter,
+    pub category_filter: Option<String>,
     pub focus_project: Option<String>,
     pub sidebar_state: ListState,
 
     pub tasks_state: ListState,
     pub tasks_status_filter: StatusFilter,
     pub tasks_date_filter: DateFilter,
-    pub ideas_state: ListState,
     pub notes_state: ListState,
     pub docs_state: ListState,
 
@@ -187,13 +183,14 @@ impl App {
             entries: Vec::new(),
             documents: Vec::new(),
             doc_linked_projects: BTreeMap::new(),
+            scope_filter: None,
             sidebar_filter,
+            category_filter: None,
             focus_project,
             sidebar_state: ListState::default(),
             tasks_state: ListState::default(),
             tasks_status_filter: StatusFilter::Open,
             tasks_date_filter: DateFilter::Today,
-            ideas_state: ListState::default(),
             notes_state: ListState::default(),
             docs_state: ListState::default(),
             pool_state: ListState::default(),
@@ -248,7 +245,9 @@ impl App {
             entries: &self.entries,
             documents: &self.documents,
             doc_linked_projects: &self.doc_linked_projects,
+            scope_filter: self.scope_filter.as_deref(),
             sidebar_filter: &self.sidebar_filter,
+            category_filter: self.category_filter.as_deref(),
             focus_project: self.focus_project.as_deref(),
             status_filter: self.tasks_status_filter,
             date_filter: self.tasks_date_filter,
@@ -272,21 +271,20 @@ impl App {
     pub fn clamp_all_selections(&mut self) {
         if let Some(pos) = self
             .cache
-            .projects
+            .sidebar_items
             .iter()
-            .position(|p| p.matches_filter(&self.sidebar_filter))
+            .position(|p| p.matches_project_filter(&self.sidebar_filter))
         {
             if self.sidebar_state.selected().is_none() {
                 self.sidebar_state.select(Some(pos));
             } else {
-                Self::clamp_list_state(&mut self.sidebar_state, self.cache.projects.len());
+                Self::clamp_list_state(&mut self.sidebar_state, self.cache.sidebar_items.len());
             }
         } else {
-            Self::clamp_list_state(&mut self.sidebar_state, self.cache.projects.len());
+            Self::clamp_list_state(&mut self.sidebar_state, self.cache.sidebar_items.len());
         }
 
         Self::clamp_list_state(&mut self.tasks_state, self.cache.task_indices.len());
-        Self::clamp_list_state(&mut self.ideas_state, self.cache.idea_indices.len());
         Self::clamp_list_state(&mut self.notes_state, self.cache.note_indices.len());
         Self::clamp_list_state(&mut self.docs_state, self.cache.doc_indices.len());
         Self::clamp_list_state(&mut self.pool_state, self.cache.pool_indices.len());
@@ -368,7 +366,6 @@ impl App {
         self.ensure_cache();
         match self.main_tab {
             MainTab::Tasks => (&mut self.tasks_state, self.cache.task_indices.len()),
-            MainTab::Ideas => (&mut self.ideas_state, self.cache.idea_indices.len()),
             MainTab::Notes => (&mut self.notes_state, self.cache.note_indices.len()),
             MainTab::Documents => (&mut self.docs_state, self.cache.doc_indices.len()),
         }
@@ -386,15 +383,42 @@ impl App {
         }
     }
 
+    pub fn cycle_scope_filter(&mut self) {
+        self.ensure_cache();
+        if self.cache.scopes.is_empty() {
+            self.scope_filter = None;
+            self.set_status("no scope:<name> entries yet");
+            return;
+        }
+        self.scope_filter = match &self.scope_filter {
+            None => Some(self.cache.scopes[0].clone()),
+            Some(cur) => {
+                let idx = self.cache.scopes.iter().position(|s| s == cur);
+                match idx {
+                    Some(i) if i + 1 < self.cache.scopes.len() => {
+                        Some(self.cache.scopes[i + 1].clone())
+                    }
+                    _ => None,
+                }
+            }
+        };
+        self.mark_dirty();
+        match &self.scope_filter {
+            Some(s) => self.set_status(format!("scope: {s}")),
+            None => self.set_status("scope: All"),
+        }
+    }
+
     pub fn nav_next_in_pane(&mut self) {
         self.ensure_cache();
         match self.pane_focus {
             PaneFocus::Sidebar => {
-                Self::step_list_next(&mut self.sidebar_state, self.cache.projects.len());
+                Self::step_list_next(&mut self.sidebar_state, self.cache.sidebar_items.len());
                 if let Some(idx) = self.sidebar_state.selected()
-                    && let Some(item) = self.cache.projects.get(idx)
+                    && let Some(item) = self.cache.sidebar_items.get(idx)
+                    && let Some(proj_filter) = item.to_project_filter()
                 {
-                    self.sidebar_filter = item.to_filter();
+                    self.sidebar_filter = proj_filter;
                     self.mark_dirty();
                 }
             }
@@ -425,11 +449,12 @@ impl App {
         self.ensure_cache();
         match self.pane_focus {
             PaneFocus::Sidebar => {
-                Self::step_list_prev(&mut self.sidebar_state, self.cache.projects.len());
+                Self::step_list_prev(&mut self.sidebar_state, self.cache.sidebar_items.len());
                 if let Some(idx) = self.sidebar_state.selected()
-                    && let Some(item) = self.cache.projects.get(idx)
+                    && let Some(item) = self.cache.sidebar_items.get(idx)
+                    && let Some(proj_filter) = item.to_project_filter()
                 {
-                    self.sidebar_filter = item.to_filter();
+                    self.sidebar_filter = proj_filter;
                     self.mark_dirty();
                 }
             }
@@ -544,11 +569,6 @@ impl App {
                     .selected()
                     .and_then(|i| self.cache.task_indices.get(i))
                     .and_then(|&idx| self.entries.get(idx)),
-                MainTab::Ideas => self
-                    .ideas_state
-                    .selected()
-                    .and_then(|i| self.cache.idea_indices.get(i))
-                    .and_then(|&idx| self.entries.get(idx)),
                 MainTab::Notes => self
                     .notes_state
                     .selected()
@@ -633,13 +653,17 @@ impl App {
 
     pub fn existing_project_names(&self) -> Vec<String> {
         self.cache
-            .projects
+            .sidebar_items
             .iter()
             .filter_map(|p| match &p.kind {
                 SidebarKind::Project(name) => Some(name.clone()),
                 _ => None,
             })
             .collect()
+    }
+
+    pub fn existing_scope_names(&self) -> Vec<String> {
+        self.cache.scopes.clone()
     }
 
     pub fn trigger_tab_change(&mut self) {
@@ -656,7 +680,6 @@ impl App {
         self.pending_effects.push(EffectId::OverlayOpen);
     }
 
-    /// Materialize pending tab effects for `area` when `focused`.
     pub fn materialize_pane_effects(&mut self, area: Rect, focused: bool) {
         if !self.effects_enabled {
             self.pending_effects.clear();
@@ -706,68 +729,72 @@ mod tests {
     }
 
     #[test]
-    fn focus_lens_pins_scope_always_at_top_of_tasks() {
-        let mut app = App::with_config(&TuiConfig::default(), Some("braint".into()));
-        app.tasks_date_filter = DateFilter::All;
-        let t_braint = make_entry(
-            EntryKind::Task,
-            "Build TUI sidebar",
-            &["project:braint"],
-            Some(TaskStatus::Open),
-        );
-        let t_other = make_entry(
-            EntryKind::Task,
-            "Clean garage",
-            &["project:home"],
-            Some(TaskStatus::Open),
-        );
-        let t_always = make_entry(
-            EntryKind::Task,
-            "Take vitamins",
-            &["project:health", "scope:always"],
-            Some(TaskStatus::Open),
-        );
-
-        app.load_entries(vec![t_braint.clone(), t_other.clone(), t_always.clone()]);
-        assert_eq!(app.cache.pinned_task_count, 1);
-        assert_eq!(app.cache.task_indices.len(), 2);
-        assert_eq!(app.entries[app.cache.task_indices[0]].id, t_always.id);
-        assert_eq!(app.entries[app.cache.task_indices[1]].id, t_braint.id);
-    }
-
-    #[test]
-    fn multi_project_idea_appears_in_both_projects_and_not_in_scratch() {
+    fn three_axis_filtering_separates_scope_project_category_and_pins() {
         let mut app = App::new();
-        app.set_main_tab(MainTab::Ideas);
-        let dual = make_entry(
-            EntryKind::Idea,
-            "shared sync protocol",
-            &["project:braint", "project:homelab"],
+        app.tasks_date_filter = DateFilter::All;
+        app.set_main_tab(MainTab::Notes);
+
+        let speaker = make_entry(
+            EntryKind::Note,
+            "Room EQ measurement",
+            &["scope:hobbies", "project:speaker-tuning", "category:sound"],
             None,
         );
-        let untriaged = make_entry(EntryKind::Idea, "raw scratch spark", &[], None);
-        app.load_entries(vec![dual.clone(), untriaged.clone()]);
+        let music_app = make_entry(
+            EntryKind::Note,
+            "Synth engine design",
+            &[
+                "scope:hobbies",
+                "project:music-app",
+                "category:sound",
+                "category:apps",
+                "#idea",
+            ],
+            None,
+        );
+        let work_app = make_entry(
+            EntryKind::Note,
+            "Client mobile sprint",
+            &["scope:work", "project:client-app", "category:apps"],
+            None,
+        );
+        let health_pin = make_entry(
+            EntryKind::Note,
+            "Posture stretch",
+            &["scope:personal", "category:health", "pin:always"],
+            None,
+        );
 
-        // Scratch shows only untriaged.
-        app.sidebar_filter = SidebarFilter::Scratch;
+        app.load_entries(vec![
+            speaker.clone(),
+            music_app.clone(),
+            work_app.clone(),
+            health_pin.clone(),
+        ]);
+
+        // Filter category:sound -> shows speaker + music_app
+        app.category_filter = Some("sound".into());
         app.mark_dirty();
         app.ensure_cache();
-        assert_eq!(app.cache.idea_indices.len(), 1);
-        assert_eq!(app.entries[app.cache.idea_indices[0]].id, untriaged.id);
+        assert_eq!(app.cache.note_indices.len(), 2);
 
-        // project:braint shows dual-tagged idea.
-        app.sidebar_filter = SidebarFilter::Project("braint".into());
+        // Filter category:apps + scope:hobbies -> shows only music_app
+        app.category_filter = Some("apps".into());
+        app.scope_filter = Some("hobbies".into());
         app.mark_dirty();
         app.ensure_cache();
-        assert_eq!(app.cache.idea_indices.len(), 1);
-        assert_eq!(app.entries[app.cache.idea_indices[0]].id, dual.id);
+        assert_eq!(app.cache.note_indices.len(), 1);
+        assert_eq!(app.entries[app.cache.note_indices[0]].id, music_app.id);
 
-        // project:homelab also shows dual-tagged idea.
-        app.sidebar_filter = SidebarFilter::Project("homelab".into());
+        // Filter scope:work (no category filter) -> work_app + pinned health reminder
+        app.category_filter = None;
+        app.scope_filter = Some("work".into());
         app.mark_dirty();
         app.ensure_cache();
-        assert_eq!(app.cache.idea_indices.len(), 1);
-        assert_eq!(app.entries[app.cache.idea_indices[0]].id, dual.id);
+        assert_eq!(app.cache.pinned_note_count, 1);
+        assert_eq!(app.cache.note_indices.len(), 2);
+        assert_eq!(app.entries[app.cache.note_indices[0]].id, health_pin.id);
+        assert_eq!(app.entries[app.cache.note_indices[1]].id, work_app.id);
     }
 
     #[test]
@@ -775,19 +802,16 @@ mod tests {
         let mut app = App::new();
         assert!(!app.show_activity);
 
-        // When hidden, Sidebar -> Main skips Activity.
         app.pane_focus = PaneFocus::Sidebar;
         app.cycle_pane(true);
         assert_eq!(app.pane_focus, PaneFocus::Main);
 
-        // When shown, Sidebar -> Activity -> Main.
         app.toggle_activity();
         assert!(app.show_activity);
         app.pane_focus = PaneFocus::Sidebar;
         app.cycle_pane(true);
         assert_eq!(app.pane_focus, PaneFocus::Activity);
 
-        // Hiding while focused on Activity moves focus back to Sidebar.
         app.toggle_activity();
         assert!(!app.show_activity);
         assert_eq!(app.pane_focus, PaneFocus::Sidebar);
@@ -796,16 +820,16 @@ mod tests {
     #[test]
     fn upsert_and_delete_are_idempotent_and_track_dirty_flag() {
         let mut app = App::new();
-        app.set_main_tab(MainTab::Ideas);
+        app.set_main_tab(MainTab::Notes);
         let initial_rebuilds = app.cache.rebuild_count;
         app.ensure_cache();
         assert_eq!(app.cache.rebuild_count, initial_rebuilds);
 
-        let e = make_entry(EntryKind::Idea, "untriaged spark", &[], None);
+        let e = make_entry(EntryKind::Note, "untriaged spark", &["#idea"], None);
         app.upsert_entry(e.clone());
         assert!(app.cache.dirty);
         app.ensure_cache();
-        assert_eq!(app.cache.idea_indices.len(), 1);
+        assert_eq!(app.cache.note_indices.len(), 1);
         assert_eq!(app.cache.rebuild_count, initial_rebuilds + 1);
 
         let mut updated = e.clone();
@@ -819,7 +843,7 @@ mod tests {
         assert!(app.selected_ids.contains(&e.id));
         app.remove_entry(e.id);
         app.ensure_cache();
-        assert!(app.cache.idea_indices.is_empty());
+        assert!(app.cache.note_indices.is_empty());
         assert!(app.selected_ids.is_empty());
     }
 }

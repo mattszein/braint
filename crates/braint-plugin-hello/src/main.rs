@@ -23,7 +23,7 @@ fn main() {
                 let hlc = Hlc::pack(now_ms, 0);
                 let entry = Entry {
                     id: EntryId::generate(),
-                    kind: EntryKind::Idea,
+                    kind: EntryKind::Note,
                     title,
                     body: String::new(),
                     status: None,

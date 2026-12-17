@@ -58,11 +58,11 @@ mod tests {
         }
     }
 
-    fn make_idea() -> Entry {
+    fn make_note() -> Entry {
         let hlc = Hlc::pack(1_000, 0);
         Entry {
             id: EntryId::generate(),
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "not a task".to_string(),
             body: String::new(),
             status: None,
@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn non_task_returns_none() {
-        assert!(TaskView::from_entry(&make_idea()).is_none());
+        assert!(TaskView::from_entry(&make_note()).is_none());
     }
 
     #[test]

@@ -253,9 +253,8 @@ async fn handle_detail(
                 }
                 KeyCode::Char('K') => {
                     let new_kind = match state.entry.kind {
-                        EntryKind::Idea => EntryKind::Task,
                         EntryKind::Task => EntryKind::Note,
-                        EntryKind::Note => EntryKind::Idea,
+                        EntryKind::Note => EntryKind::Task,
                     };
                     let new_status = if new_kind == EntryKind::Task {
                         Some(Some(state.entry.status.unwrap_or(TaskStatus::Open)))
@@ -335,14 +334,10 @@ async fn handle_capture(
     if key.modifiers.contains(KeyModifiers::ALT) {
         match key.code {
             KeyCode::Char('1') => {
-                state.kind = EntryKind::Idea;
-                return true;
-            }
-            KeyCode::Char('2') => {
                 state.kind = EntryKind::Task;
                 return true;
             }
-            KeyCode::Char('3') => {
+            KeyCode::Char('2') => {
                 state.kind = EntryKind::Note;
                 return true;
             }
@@ -360,19 +355,10 @@ async fn handle_capture(
             state.active_field = state.active_field.prev();
             return true;
         }
-        KeyCode::Left if state.active_field == CaptureField::Kind => {
+        KeyCode::Left | KeyCode::Right if state.active_field == CaptureField::Kind => {
             state.kind = match state.kind {
-                EntryKind::Idea => EntryKind::Note,
-                EntryKind::Task => EntryKind::Idea,
-                EntryKind::Note => EntryKind::Task,
-            };
-            return true;
-        }
-        KeyCode::Right if state.active_field == CaptureField::Kind => {
-            state.kind = match state.kind {
-                EntryKind::Idea => EntryKind::Task,
                 EntryKind::Task => EntryKind::Note,
-                EntryKind::Note => EntryKind::Idea,
+                EntryKind::Note => EntryKind::Task,
             };
             return true;
         }
@@ -384,10 +370,25 @@ async fn handle_capture(
                 return true;
             }
             let mut tags = Vec::new();
-            for proj_tok in state.project.split([',', ' ']) {
-                let p = proj_tok.trim();
-                if !p.is_empty()
-                    && let Some(norm) = normalize_tag(&format!("project:{p}"))
+            let scope = state.scope.trim();
+            if !scope.is_empty()
+                && !scope.eq_ignore_ascii_case("always")
+                && let Some(norm) = normalize_tag(&format!("scope:{scope}"))
+            {
+                tags.push(norm);
+            }
+            let proj = state.project.trim();
+            if !proj.is_empty()
+                && let Some(norm) = normalize_tag(&format!("project:{proj}"))
+                && !tags.contains(&norm)
+            {
+                tags.push(norm);
+            }
+            for cat_tok in state.categories.split([',', ' ']) {
+                let c = cat_tok.trim();
+                if !c.is_empty()
+                    && let Some(norm) = normalize_tag(&format!("category:{c}"))
+                    && !tags.contains(&norm)
                 {
                     tags.push(norm);
                 }
@@ -395,6 +396,7 @@ async fn handle_capture(
             let when = state.when.trim();
             if !when.is_empty()
                 && let Some(norm) = normalize_tag(&format!("when:{when}"))
+                && !tags.contains(&norm)
             {
                 tags.push(norm);
             }
@@ -435,8 +437,14 @@ async fn handle_capture(
             CaptureField::Title => {
                 state.title.pop();
             }
+            CaptureField::Scope => {
+                state.scope.pop();
+            }
             CaptureField::Project => {
                 state.project.pop();
+            }
+            CaptureField::Categories => {
+                state.categories.pop();
             }
             CaptureField::When => {
                 state.when.pop();
@@ -451,16 +459,16 @@ async fn handle_capture(
         },
         KeyCode::Char(c) => match state.active_field {
             CaptureField::Title => state.title.push(c),
+            CaptureField::Scope => state.scope.push(c),
             CaptureField::Project => state.project.push(c),
+            CaptureField::Categories => state.categories.push(c),
             CaptureField::When => state.when.push(c),
             CaptureField::Tags => state.tags.push(c),
             CaptureField::Body => state.body.push(c),
             CaptureField::Kind => {
                 if c == '1' {
-                    state.kind = EntryKind::Idea;
-                } else if c == '2' {
                     state.kind = EntryKind::Task;
-                } else if c == '3' {
+                } else if c == '2' {
                     state.kind = EntryKind::Note;
                 }
             }
@@ -525,6 +533,122 @@ async fn handle_triage(
             }
             _ => {}
         },
+        TriageSubMode::AddCategories(buf) => match key.code {
+            KeyCode::Esc => state.mode = TriageSubMode::Overview,
+            KeyCode::Enter => {
+                let raw = std::mem::take(buf);
+                let mut add = Vec::new();
+                for tok in raw.split([',', ' ']) {
+                    let c = tok.trim();
+                    if !c.is_empty()
+                        && let Some(norm) = normalize_tag(&format!("category:{c}"))
+                    {
+                        add.push(norm);
+                    }
+                }
+                if !add.is_empty() {
+                    match client
+                        .patch_tags(
+                            &entry_id.to_string(),
+                            &TagPatchRequest {
+                                add,
+                                remove: Vec::new(),
+                            },
+                        )
+                        .await
+                    {
+                        Ok(updated) => {
+                            app.upsert_entry(updated);
+                            app.set_status("categories updated");
+                        }
+                        Err(e) => app.set_status(format!("error: {e}")),
+                    }
+                }
+                state.mode = TriageSubMode::Overview;
+            }
+            KeyCode::Backspace => {
+                buf.pop();
+            }
+            KeyCode::Char(c) => {
+                buf.push(c);
+            }
+            _ => {}
+        },
+        TriageSubMode::PickScope { input, cursor } => {
+            let existing = app.existing_scope_names();
+            let q = input.trim().to_ascii_lowercase();
+            let filtered: Vec<String> = existing
+                .into_iter()
+                .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+                .collect();
+
+            match key.code {
+                KeyCode::Esc => state.mode = TriageSubMode::Overview,
+                KeyCode::Down => {
+                    if !filtered.is_empty() {
+                        *cursor = (*cursor + 1) % filtered.len().min(6);
+                    }
+                }
+                KeyCode::Up => {
+                    let count = filtered.len().min(6);
+                    if count > 0 {
+                        *cursor = if *cursor == 0 { count - 1 } else { *cursor - 1 };
+                    }
+                }
+                KeyCode::Enter => {
+                    let chosen = if !q.is_empty() && filtered.is_empty() {
+                        Some(q)
+                    } else if !q.is_empty() {
+                        filtered.get(*cursor).cloned().or(Some(q))
+                    } else {
+                        filtered.get(*cursor).cloned()
+                    };
+                    if let Some(sc) = chosen
+                        && !sc.eq_ignore_ascii_case("always")
+                        && let Some(norm) = normalize_tag(&format!("scope:{sc}"))
+                    {
+                        let remove: Vec<String> = app
+                            .entries
+                            .iter()
+                            .find(|e| e.id == entry_id)
+                            .map(|e| {
+                                e.tags
+                                    .iter()
+                                    .filter(|t| t.starts_with("scope:") && *t != "scope:always")
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        match client
+                            .patch_tags(
+                                &entry_id.to_string(),
+                                &TagPatchRequest {
+                                    add: vec![norm],
+                                    remove,
+                                },
+                            )
+                            .await
+                        {
+                            Ok(updated) => {
+                                app.upsert_entry(updated);
+                                app.set_status(format!("set scope:{sc}"));
+                            }
+                            Err(e) => app.set_status(format!("error: {e}")),
+                        }
+                    }
+                    state.mode = TriageSubMode::Overview;
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                    *cursor = 0;
+                }
+                KeyCode::Char(c) => {
+                    input.push(c);
+                    *cursor = 0;
+                }
+                _ => {}
+            }
+        }
         TriageSubMode::PickProject { input, cursor } => {
             let existing = app.existing_project_names();
             let q = input.trim().to_ascii_lowercase();
@@ -557,12 +681,24 @@ async fn handle_triage(
                     if let Some(proj) = chosen
                         && let Some(norm) = normalize_tag(&format!("project:{proj}"))
                     {
+                        let remove: Vec<String> = app
+                            .entries
+                            .iter()
+                            .find(|e| e.id == entry_id)
+                            .map(|e| {
+                                e.tags
+                                    .iter()
+                                    .filter(|t| t.starts_with("project:") && **t != norm)
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         match client
                             .patch_tags(
                                 &entry_id.to_string(),
                                 &TagPatchRequest {
                                     add: vec![norm],
-                                    remove: Vec::new(),
+                                    remove,
                                 },
                             )
                             .await
@@ -592,14 +728,23 @@ async fn handle_triage(
         }
         TriageSubMode::Overview => match key.code {
             KeyCode::Esc => return false,
-            KeyCode::Char('s') | KeyCode::Right | KeyCode::Enter => {
+            KeyCode::Char('n') | KeyCode::Right | KeyCode::Enter => {
                 state.index += 1;
+            }
+            KeyCode::Char('s') => {
+                state.mode = TriageSubMode::PickScope {
+                    input: String::new(),
+                    cursor: 0,
+                };
             }
             KeyCode::Char('p') => {
                 state.mode = TriageSubMode::PickProject {
                     input: String::new(),
                     cursor: 0,
                 };
+            }
+            KeyCode::Char('c') => {
+                state.mode = TriageSubMode::AddCategories(String::new());
             }
             KeyCode::Char('+') => {
                 state.mode = TriageSubMode::AddTags(String::new());
@@ -608,9 +753,6 @@ async fn handle_triage(
                 state.mode = TriageSubMode::ConfirmDrop;
             }
             KeyCode::Char('1') => {
-                triage_set_kind(app, client, entry_id, EntryKind::Idea, None).await;
-            }
-            KeyCode::Char('2') => {
                 triage_set_kind(
                     app,
                     client,
@@ -620,7 +762,7 @@ async fn handle_triage(
                 )
                 .await;
             }
-            KeyCode::Char('3') => {
+            KeyCode::Char('2') => {
                 triage_set_kind(app, client, entry_id, EntryKind::Note, None).await;
             }
             KeyCode::Char('t') => {
@@ -639,28 +781,28 @@ async fn handle_triage(
                 }
             }
             KeyCode::Char('a') => {
-                let has_always = app
+                let is_pinned = app
                     .entries
                     .iter()
                     .find(|e| e.id == entry_id)
-                    .is_some_and(|e| e.has_tag("scope:always"));
-                let patch = if has_always {
+                    .is_some_and(|e| e.is_pinned_always());
+                let patch = if is_pinned {
                     TagPatchRequest {
                         add: Vec::new(),
-                        remove: vec!["scope:always".to_string()],
+                        remove: vec!["pin:always".to_string(), "scope:always".to_string()],
                     }
                 } else {
                     TagPatchRequest {
-                        add: vec!["scope:always".to_string()],
-                        remove: Vec::new(),
+                        add: vec!["pin:always".to_string()],
+                        remove: vec!["scope:always".to_string()],
                     }
                 };
                 if let Ok(updated) = client.patch_tags(&entry_id.to_string(), &patch).await {
                     app.upsert_entry(updated);
-                    app.set_status(if has_always {
-                        "removed scope:always"
+                    app.set_status(if is_pinned {
+                        "removed pin:always"
                     } else {
-                        "pinned scope:always"
+                        "pinned pin:always"
                     });
                 }
             }

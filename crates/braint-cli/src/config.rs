@@ -60,11 +60,11 @@ pub struct TuiKeybindsConfig {
     pub next_pane: String,
     pub prev_pane: String,
     pub tab_tasks: String,
-    #[serde(alias = "tab_scratch")]
-    pub tab_ideas: String,
+    #[serde(alias = "tab_scratch", alias = "tab_ideas")]
     pub tab_notes: String,
     pub tab_docs: String,
     pub activity: String,
+    pub cycle_scope: String,
 }
 
 impl Default for TuiKeybindsConfig {
@@ -91,10 +91,10 @@ impl Default for TuiKeybindsConfig {
             next_pane: "Tab".to_string(),
             prev_pane: "BackTab".to_string(),
             tab_tasks: "1".to_string(),
-            tab_ideas: "2".to_string(),
-            tab_notes: "3".to_string(),
-            tab_docs: "4".to_string(),
+            tab_notes: "2".to_string(),
+            tab_docs: "3".to_string(),
             activity: "A".to_string(),
+            cycle_scope: "S".to_string(),
         }
     }
 }
@@ -236,6 +236,6 @@ quit = "Ctrl+q"
         assert_eq!(cfg.keybinds.capture, "c");
         assert_eq!(cfg.keybinds.quit, "Ctrl+q");
         assert_eq!(cfg.keybinds.triage, "T");
-        assert_eq!(cfg.keybinds.tab_docs, "4");
+        assert_eq!(cfg.keybinds.tab_docs, "3");
     }
 }

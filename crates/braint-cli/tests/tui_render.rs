@@ -67,41 +67,47 @@ fn initial_render_is_stable_and_activity_is_hidden_by_default() {
         "header should contain 'braint'"
     );
     assert!(
-        rendered.contains("Projects"),
-        "should have Projects sidebar"
+        rendered.contains("Organize"),
+        "should have Organize sidebar"
+    );
+    assert!(
+        rendered.contains("Scope: [All]"),
+        "sidebar should show Scope header"
     );
     assert!(rendered.contains("Scratch"), "sidebar should have Scratch");
     assert!(rendered.contains("Tasks(0)"), "should show Tasks tab");
-    assert!(rendered.contains("Ideas(0)"), "should show Ideas tab");
     assert!(rendered.contains("Notes(0)"), "should show Notes tab");
     assert!(rendered.contains("Docs(0)"), "should show Docs tab");
     assert!(rendered.contains("Preview"), "should have Preview card");
-    // Activity pane is hidden on startup (`show_activity == false`).
     assert!(!app.show_activity);
     assert!(!rendered.contains("│ Activity "));
 
-    // Toggling activity opens it on the left column below Projects.
     app.toggle_activity();
     let with_act = render_to_string(&mut app, 115, 30);
     assert!(with_act.contains("Activity"));
 }
 
 #[test]
-fn tasks_ideas_notes_docs_tabs_and_preview_cards_render() {
+fn tasks_notes_docs_tabs_and_3axis_sidebar_render() {
     let mut app = App::new();
     app.tasks_date_filter = DateFilter::All;
 
-    let scratch_idea = make_entry(EntryKind::Idea, "untriaged spark", &[], None);
+    let scratch_idea = make_entry(EntryKind::Note, "untriaged spark", &["#idea"], None);
     let task_entry = make_entry(
         EntryKind::Task,
         "ship phase 4 tui",
-        &["project:braint", "when:today"],
+        &[
+            "scope:work",
+            "project:braint",
+            "category:apps",
+            "when:today",
+        ],
         Some(TaskStatus::Open),
     );
     let note_entry = make_entry(
         EntryKind::Note,
         "architecture decision record",
-        &["project:braint"],
+        &["scope:work", "project:braint", "category:apps"],
         None,
     );
     let doc_ref = make_doc("local_fs", "braint/spec.md", "spec.md");
@@ -109,30 +115,26 @@ fn tasks_ideas_notes_docs_tabs_and_preview_cards_render() {
     app.load_entries(vec![scratch_idea, task_entry, note_entry]);
     app.load_documents(vec![doc_ref]);
 
-    // Tab 1: Tasks
+    // Sidebar displays discovered projects & categories
     app.set_main_tab(MainTab::Tasks);
-    let r_tasks = render_to_string(&mut app, 120, 32);
+    let r_tasks = render_to_string(&mut app, 125, 32);
     assert!(r_tasks.contains("Tasks(1)"));
     assert!(r_tasks.contains("ship phase 4 tui"));
     assert!(r_tasks.contains("Entry Info"));
     assert!(r_tasks.contains("Body & Links"));
+    assert!(r_tasks.contains("apps"));
 
-    // Tab 2: Ideas (filters cleanly by sidebar Scratch vs All vs Project)
-    app.set_main_tab(MainTab::Ideas);
-    let r_ideas = render_to_string(&mut app, 120, 32);
-    assert!(r_ideas.contains("Ideas(1)"));
-    assert!(r_ideas.contains("untriaged spark"));
-
-    // Tab 3: Notes
+    // Tab 2: Notes shows both regular notes & #idea notes
     app.set_main_tab(MainTab::Notes);
-    let r_notes = render_to_string(&mut app, 120, 32);
-    assert!(r_notes.contains("Notes(1)"));
+    let r_notes = render_to_string(&mut app, 125, 32);
+    assert!(r_notes.contains("Notes(2)"));
+    assert!(r_notes.contains("untriaged spark"));
     assert!(r_notes.contains("architecture decision record"));
 
-    // Tab 4: Docs renders distinct Document Info + Content cards
+    // Tab 3: Docs renders distinct Document Info + Content cards
     app.set_main_tab(MainTab::Documents);
     app.preview.doc_content_lines = vec!["# Spec".into(), "Live markdown preview line.".into()];
-    let r_docs = render_to_string(&mut app, 120, 32);
+    let r_docs = render_to_string(&mut app, 125, 32);
     assert!(r_docs.contains("Docs(1)"));
     assert!(r_docs.contains("local_fs"));
     assert!(r_docs.contains("Document Info"));
@@ -141,7 +143,7 @@ fn tasks_ideas_notes_docs_tabs_and_preview_cards_render() {
 }
 
 #[test]
-fn focus_lens_pins_scope_always_tasks() {
+fn focus_lens_pins_always_items_across_projects() {
     let cfg = TuiConfig {
         effects: false,
         ..Default::default()
@@ -152,26 +154,26 @@ fn focus_lens_pins_scope_always_tasks() {
     let t_braint = make_entry(
         EntryKind::Task,
         "refactor layout",
-        &["project:braint"],
+        &["scope:work", "project:braint"],
         Some(TaskStatus::Open),
     );
     let t_hidden = make_entry(
         EntryKind::Task,
         "paint fence",
-        &["project:home"],
+        &["scope:personal", "project:home"],
         Some(TaskStatus::Open),
     );
     let t_always = make_entry(
         EntryKind::Task,
         "drink water",
-        &["project:health", "scope:always"],
+        &["scope:personal", "category:health", "pin:always"],
         Some(TaskStatus::Open),
     );
 
     app.load_entries(vec![t_braint, t_hidden, t_always]);
     assert_eq!(app.sidebar_filter, SidebarFilter::Project("braint".into()));
 
-    let rendered = render_to_string(&mut app, 120, 32);
+    let rendered = render_to_string(&mut app, 125, 32);
     assert!(rendered.contains("focus:braint"));
     assert!(rendered.contains("drink water"));
     assert!(rendered.contains("refactor layout"));
@@ -181,7 +183,7 @@ fn focus_lens_pins_scope_always_tasks() {
 #[test]
 fn view_cache_does_not_rebuild_on_clean_frames() {
     let mut app = App::new();
-    let e = make_entry(EntryKind::Idea, "cached item", &[], None);
+    let e = make_entry(EntryKind::Note, "cached item", &["#idea"], None);
     app.load_entries(vec![e]);
     let rebuilds_after_load = app.cache.rebuild_count;
 
@@ -204,27 +206,34 @@ fn overlays_render_exclusively() {
     let e = make_entry(
         EntryKind::Task,
         "sample entry",
-        &["project:braint", "when:today"],
+        &[
+            "scope:work",
+            "project:braint",
+            "category:apps",
+            "when:today",
+        ],
         Some(TaskStatus::Open),
     );
     let e_id = e.id;
     app.load_entries(vec![e.clone()]);
 
     app.active_overlay = Some(Overlay::Help);
-    assert!(render_to_string(&mut app, 110, 32).contains("Quick Capture"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Quick Capture"));
 
     app.active_overlay = Some(Overlay::QuickCapture(CaptureState::new(
         EntryKind::Task,
+        Some("work"),
         Some("braint"),
+        Some("apps"),
         "today",
     )));
-    assert!(render_to_string(&mut app, 110, 32).contains("Quick Capture"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Categories:"));
 
     app.active_overlay = Some(Overlay::ScratchTriage(TriageState::new(vec![e_id])));
-    assert!(render_to_string(&mut app, 110, 32).contains("Scratch Triage (1/1)"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Scratch Triage (1/1)"));
 
     app.active_overlay = Some(Overlay::Detail(DetailState::new(e.clone(), Vec::new())));
-    assert!(render_to_string(&mut app, 110, 32).contains("Entry Detail"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Entry Detail"));
 
     app.active_overlay = Some(Overlay::Link(LinkState {
         from_id: EntityId::from(e_id),
@@ -238,22 +247,22 @@ fn overlays_render_exclusively() {
             title: "spec.md".into(),
         }],
     }));
-    assert!(render_to_string(&mut app, 110, 32).contains("relates_to"));
+    assert!(render_to_string(&mut app, 115, 34).contains("relates_to"));
 
     app.active_overlay = Some(Overlay::Review(ReviewState {
         lens: ReviewLens::Week,
         entries: vec![e.clone()],
     }));
-    assert!(render_to_string(&mut app, 110, 32).contains("Review Done Tasks"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Review Done Tasks"));
 
     app.active_overlay = Some(Overlay::BatchTag(BatchTagState {
         entry_ids: vec![e_id],
         input: "+urgent".into(),
     }));
-    assert!(render_to_string(&mut app, 110, 32).contains("Batch Tag"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Batch Tag"));
 
     app.active_overlay = Some(Overlay::BatchDelete(vec![e_id]));
-    assert!(render_to_string(&mut app, 110, 32).contains("Confirm Delete"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Confirm Delete"));
 
     app.active_overlay = Some(Overlay::WeekAssign(AssignState {
         entry_id: e_id,
@@ -262,7 +271,7 @@ fn overlays_render_exclusively() {
     }));
     app.view = WorkspaceView::WeekPlanner;
     app.pane_focus = PaneFocus::Pool;
-    assert!(render_to_string(&mut app, 110, 32).contains("Assign Task to Day"));
+    assert!(render_to_string(&mut app, 115, 34).contains("Assign Task to Day"));
 }
 
 #[test]
@@ -275,7 +284,7 @@ fn ws_doc_events_update_documents_tab_cache() {
     apply_ws_event(&mut app, WsEvent::DocRefUpserted { doc });
     app.ensure_cache();
     assert_eq!(app.cache.doc_indices.len(), 1);
-    assert!(render_to_string(&mut app, 110, 30).contains("report.pdf"));
+    assert!(render_to_string(&mut app, 115, 30).contains("report.pdf"));
 
     apply_ws_event(
         &mut app,

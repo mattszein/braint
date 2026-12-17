@@ -89,6 +89,12 @@ pub async fn handle(
         return Ok(false);
     }
 
+    // Scope filter cycle (`S`)
+    if km.cycle_scope.matches(key) {
+        app.cycle_scope_filter();
+        return Ok(false);
+    }
+
     // Week Planner toggle (`W`)
     if km.week.matches(key) {
         match app.view {
@@ -105,13 +111,9 @@ pub async fn handle(
         return Ok(false);
     }
 
-    // Primary view tabs 1..4
+    // Primary view tabs 1..3
     if km.tab_tasks.matches(key) {
         app.set_main_tab(MainTab::Tasks);
-        return Ok(false);
-    }
-    if km.tab_ideas.matches(key) {
-        app.set_main_tab(MainTab::Ideas);
         return Ok(false);
     }
     if km.tab_notes.matches(key) {
@@ -184,16 +186,39 @@ async fn handle_core_action(app: &mut App, key: KeyEvent, client: &mut BraintCli
         _ => {}
     }
 
-    // Sidebar Enter focuses or selects filter
+    // Sidebar Enter switches Scope, selects Project/Scratch filter, or toggles Category
     if app.pane_focus == PaneFocus::Sidebar {
         if key.code == KeyCode::Enter {
             app.ensure_cache();
             if let Some(idx) = app.sidebar_state.selected()
-                && let Some(item) = app.cache.projects.get(idx).cloned()
+                && let Some(item) = app.cache.sidebar_items.get(idx).cloned()
             {
-                app.sidebar_filter = item.to_filter();
-                app.mark_dirty();
-                app.pane_focus = PaneFocus::Main;
+                match item.kind {
+                    SidebarKind::ScopeHeader => {
+                        app.cycle_scope_filter();
+                    }
+                    SidebarKind::Category(cat) => {
+                        if app
+                            .category_filter
+                            .as_deref()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(&cat))
+                        {
+                            app.category_filter = None;
+                            app.set_status("category filter cleared");
+                        } else {
+                            app.set_status(format!("category: {cat}"));
+                            app.category_filter = Some(cat);
+                        }
+                        app.mark_dirty();
+                    }
+                    _ => {
+                        if let Some(proj_filter) = item.to_project_filter() {
+                            app.sidebar_filter = proj_filter;
+                            app.mark_dirty();
+                            app.pane_focus = PaneFocus::Main;
+                        }
+                    }
+                }
             }
         }
         return;
@@ -511,10 +536,11 @@ pub async fn handle_footer_input(
 pub fn open_quick_capture(app: &mut App) {
     let default_kind = match app.main_tab {
         MainTab::Tasks => EntryKind::Task,
-        MainTab::Ideas | MainTab::Documents => EntryKind::Idea,
-        MainTab::Notes => EntryKind::Note,
+        MainTab::Notes | MainTab::Documents => EntryKind::Note,
     };
+    let default_scope = app.scope_filter.as_deref();
     let default_project = app.active_project_context();
+    let default_category = app.category_filter.as_deref();
     let default_when = if default_kind == EntryKind::Task {
         "today"
     } else {
@@ -522,7 +548,9 @@ pub fn open_quick_capture(app: &mut App) {
     };
     app.active_overlay = Some(Overlay::QuickCapture(CaptureState::new(
         default_kind,
+        default_scope,
         default_project,
+        default_category,
         default_when,
     )));
     app.trigger_overlay_open();
@@ -551,10 +579,10 @@ pub fn toggle_focus_lens(app: &mut App) {
         app.ensure_cache();
         app.sidebar_state
             .selected()
-            .and_then(|i| app.cache.projects.get(i))
+            .and_then(|i| app.cache.sidebar_items.get(i))
             .and_then(|item| match &item.kind {
                 SidebarKind::Project(p) => Some(p.clone()),
-                SidebarKind::All | SidebarKind::Scratch => None,
+                _ => None,
             })
     } else {
         match &app.sidebar_filter {
@@ -582,7 +610,7 @@ pub fn toggle_focus_lens(app: &mut App) {
     match &new_focus {
         Some(p) => {
             app.sidebar_filter = SidebarFilter::Project(p.clone());
-            app.set_status(format!("focus lens: project:{p} (scope:always pinned)"));
+            app.set_status(format!("focus lens: project:{p} (pin:always visible)"));
         }
         None => {
             app.sidebar_filter = SidebarFilter::All;

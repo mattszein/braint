@@ -23,7 +23,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Capture an idea (default scratch kind)
+    /// Capture a quick idea note tagged #idea (lands in Scratch unless project: is specified)
     Idea {
         /// Idea text and optional inline tags
         #[arg(trailing_var_arg = true, required = true)]
@@ -63,7 +63,7 @@ pub enum Command {
     Edit {
         /// Entry UUID or unique hex prefix
         id: String,
-        /// Re-type entry kind (idea, task, note)
+        /// Re-type entry kind (task, note)
         #[arg(long)]
         kind: Option<String>,
         /// New title text (use `--` separator or plain text)
@@ -105,12 +105,18 @@ pub enum Command {
     },
     /// List entries (defaults to active focus project unless --all or --scratch is set)
     Ls {
-        /// Filter by kind (idea, task, note)
+        /// Filter by kind (task, note)
         #[arg(long)]
         kind: Option<String>,
+        /// Filter by life/area scope (e.g. work, personal, hobbies)
+        #[arg(long)]
+        scope: Option<String>,
         /// Filter by project name
         #[arg(long)]
         project: Option<String>,
+        /// Filter by category (repeatable)
+        #[arg(long = "category")]
+        categories: Vec<String>,
         /// Filter by task status (open, doing, blocked, done, cancelled)
         #[arg(long)]
         status: Option<String>,

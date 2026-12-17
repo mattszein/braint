@@ -1,4 +1,4 @@
-//! Interactive Scratch Triage wizard (`T`) — assign project, promote kind, schedule, or drop.
+//! Interactive Scratch Triage wizard (`T`) — assign scope, project, categories, kind, or drop.
 
 use crate::tui::app::App;
 use crate::tui::app::overlay::{TriageState, TriageSubMode};
@@ -15,7 +15,7 @@ use ratatui::{
 };
 
 pub fn render(app: &mut App, state: &TriageState, f: &mut Frame, area: Rect) {
-    let popup = centered_rect(76, 22, area);
+    let popup = centered_rect(76, 23, area);
     f.render_widget(Clear, popup);
     trigger_open_effect(app, EffectId::OverlayOpen, popup);
 
@@ -51,6 +51,15 @@ pub fn render(app: &mut App, state: &TriageState, f: &mut Frame, area: Rect) {
     let pos = state.index + 1;
     let title_bar = format!(" Scratch Triage ({pos}/{total}) ");
 
+    let scope_str = entry.scope().unwrap_or("—");
+    let proj_str = entry.first_project().unwrap_or("scratch");
+    let cats = entry.categories();
+    let cat_str = if cats.is_empty() {
+        "—".to_string()
+    } else {
+        cats.join(", ")
+    };
+
     let mut lines = vec![
         Line::from(""),
         Line::from(vec![
@@ -63,8 +72,7 @@ pub fn render(app: &mut App, state: &TriageState, f: &mut Frame, area: Rect) {
             ),
             Span::styled(
                 format!(
-                    " · {} · created {}",
-                    entry.id.short(),
+                    " · scope:{scope_str} · proj:{proj_str} · cat:{cat_str} · {}",
                     theme::time_ago(entry.created_hlc.physical_ms())
                 ),
                 Style::default().fg(Color::DarkGray),
@@ -116,16 +124,52 @@ pub fn render(app: &mut App, state: &TriageState, f: &mut Frame, area: Rect) {
                 Style::default().fg(accent).add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(
-                "    [p] assign project    [t] schedule when:today    [a] toggle scope:always",
+                "    [s] set scope        [p] assign project    [c] add categories",
             ));
             lines.push(Line::from(
-                "    [1] kind:idea         [2] kind:task              [3] kind:note",
+                "    [1] kind:task        [2] kind:note         [t] schedule when:today",
             ));
             lines.push(Line::from(
-                "    [+] add tags          [s / → / Enter] skip       [D] drop (delete)",
+                "    [a] toggle pin:always [+] free tags        [n / → / Enter] next   [D] drop",
             ));
             lines.push(Line::from(Span::styled(
                 "    [Esc] finish triage",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+        TriageSubMode::PickScope { input, cursor } => {
+            let existing = app.existing_scope_names();
+            let q = input.trim().to_ascii_lowercase();
+            let filtered: Vec<&String> = existing
+                .iter()
+                .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+                .collect();
+
+            lines.push(Line::from(vec![
+                Span::styled("  Assign scope: ", Style::default().fg(accent)),
+                Span::raw(format!("{input}_")),
+            ]));
+            if filtered.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "    (type scope name e.g. work/personal/hobbies and press Enter)",
+                    Style::default().fg(Color::DarkGray),
+                )));
+            } else {
+                for (idx, name) in filtered.iter().take(6).enumerate() {
+                    let style = if idx == *cursor {
+                        Style::default().add_modifier(Modifier::BOLD).fg(accent)
+                    } else {
+                        Style::default()
+                    };
+                    let marker = if idx == *cursor { "▶" } else { " " };
+                    lines.push(Line::from(Span::styled(
+                        format!("    {marker} {name}"),
+                        style,
+                    )));
+                }
+            }
+            lines.push(Line::from(Span::styled(
+                "    [↑/↓] select  [Enter] set scope  [Esc] back",
                 Style::default().fg(Color::DarkGray),
             )));
         }
@@ -143,15 +187,13 @@ pub fn render(app: &mut App, state: &TriageState, f: &mut Frame, area: Rect) {
             ]));
             if filtered.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "    (no existing match — press Enter to create & assign typed project)",
+                    "    (no existing match — press Enter to assign typed project)",
                     Style::default().fg(Color::DarkGray),
                 )));
             } else {
                 for (idx, name) in filtered.iter().take(6).enumerate() {
                     let style = if idx == *cursor {
-                        Style::default()
-                            .bg(Color::DarkGray)
-                            .add_modifier(Modifier::BOLD)
+                        Style::default().add_modifier(Modifier::BOLD).fg(accent)
                     } else {
                         Style::default()
                     };
@@ -164,6 +206,20 @@ pub fn render(app: &mut App, state: &TriageState, f: &mut Frame, area: Rect) {
             }
             lines.push(Line::from(Span::styled(
                 "    [↑/↓] select  [Enter] assign & advance  [Esc] back",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+        TriageSubMode::AddCategories(buf) => {
+            lines.push(Line::from(vec![
+                Span::styled("  Add categories: ", Style::default().fg(accent)),
+                Span::raw(format!("{buf}_")),
+            ]));
+            lines.push(Line::from(Span::styled(
+                "    (space/comma separated e.g. sound, apps -> category:sound category:apps)",
+                Style::default().fg(Color::DarkGray),
+            )));
+            lines.push(Line::from(Span::styled(
+                "    [Enter] apply categories  [Esc] back",
                 Style::default().fg(Color::DarkGray),
             )));
         }

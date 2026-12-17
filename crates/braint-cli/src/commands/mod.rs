@@ -303,7 +303,9 @@ pub async fn dispatch(cli: &Cli) -> Result<()> {
         }
         Some(Command::Ls {
             kind,
+            scope,
             project,
+            categories,
             status,
             tags,
             today,
@@ -328,13 +330,24 @@ pub async fn dispatch(cli: &Cli) -> Result<()> {
             } else {
                 project.clone().or_else(read_focus)
             };
+            let mut effective_tags = tags.clone();
+            if let Some(sc) = scope
+                && let Some(norm) = normalize_tag(&format!("scope:{sc}"))
+            {
+                effective_tags.push(norm);
+            }
+            for cat in categories {
+                if let Some(norm) = normalize_tag(&format!("category:{cat}")) {
+                    effective_tags.push(norm);
+                }
+            }
             let entries = client
                 .list_entries(&SearchQuery {
                     q: None,
                     kind: parsed_kind,
                     project: effective_project,
                     status: parsed_status,
-                    tags: tags.clone(),
+                    tags: effective_tags,
                     untriaged: *scratch,
                     when: (*today).then(|| "today".to_string()),
                     since_hlc: None,

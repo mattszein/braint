@@ -28,6 +28,13 @@ pub fn render(app: &mut App, state: &DetailState, f: &mut Frame, area: Rect) {
     } else {
         projs.join(", ")
     };
+    let scope_str = entry.scope().unwrap_or("—");
+    let cats = entry.categories();
+    let cat_str = if cats.is_empty() {
+        "—".to_string()
+    } else {
+        cats.join(", ")
+    };
 
     let mut tag_spans = vec![Span::styled(
         "  Tags:    ",
@@ -59,10 +66,12 @@ pub fn render(app: &mut App, state: &DetailState, f: &mut Frame, area: Rect) {
 
     let mut lines = vec![
         Line::from(""),
-        Line::from(format!("  ID:      {}", entry.id)),
-        Line::from(format!("  Kind:    {kind_str}   [K] cycle")),
-        Line::from(format!("  Project: {proj_str}")),
-        Line::from(format!("  Status:  {status_str}")),
+        Line::from(format!("  ID:       {}", entry.id)),
+        Line::from(format!("  Kind:     {kind_str}   [K] toggle task/note")),
+        Line::from(format!("  Scope:    {scope_str}")),
+        Line::from(format!("  Project:  {proj_str}")),
+        Line::from(format!("  Category: {cat_str}")),
+        Line::from(format!("  Status:   {status_str}")),
         Line::from(tag_spans),
         Line::from(""),
         Line::from(title_line),
