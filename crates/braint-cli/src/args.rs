@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use clap_complete::Shell;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(name = "braint", version, about = "Personal brain CLI & TUI")]
@@ -176,16 +177,65 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum DocSubcommand {
-    /// Save a document into a Document Provider
-    Save { target: Vec<String> },
+    /// Save a local file into a Document Provider (supports `project:<name> ./file`)
+    Save {
+        /// Target project:<name> and/or file path (e.g. `project:braint ./spec.md`)
+        #[arg(trailing_var_arg = true, required = true)]
+        target: Vec<String>,
+        /// Target project name (overrides project: token & active focus)
+        #[arg(long)]
+        project: Option<String>,
+        /// Explicit provider-relative URI (defaults to filename)
+        #[arg(long)]
+        uri: Option<String>,
+        /// Override inferred document title
+        #[arg(long)]
+        title: Option<String>,
+        /// Explicit Document Provider ID (e.g. local_fs, s3)
+        #[arg(long)]
+        provider: Option<String>,
+        /// Optional entry UUID or prefix to link this document to
+        #[arg(long)]
+        link: Option<String>,
+    },
     /// Read a document reference or content
-    Get { id: String },
+    Get {
+        /// Document UUID or unique hex prefix
+        id: String,
+        /// Write decoded document bytes to a local file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print metadata only without fetching content bytes
+        #[arg(long)]
+        meta: bool,
+    },
     /// List document references
-    Ls,
+    Ls {
+        /// Filter by provider ID
+        #[arg(long)]
+        provider: Option<String>,
+        /// Filter by project name
+        #[arg(long)]
+        project: Option<String>,
+        /// Full-text query over document title/summary
+        #[arg(long = "query")]
+        q: Option<String>,
+    },
     /// Link a document reference to an entry
-    Link { doc_id: String, entry_id: String },
+    Link {
+        /// Document UUID or unique hex prefix
+        doc_id: String,
+        /// Entry UUID or unique hex prefix
+        entry_id: String,
+        /// Link direction (relates_to, parent_of, child_of, blocks, blocked_by)
+        #[arg(default_value = "relates_to")]
+        direction: String,
+    },
     /// Remove a document reference
-    Rm { id: String },
+    Rm {
+        /// Document UUID or unique hex prefix
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -237,6 +287,26 @@ mod tests {
         assert!(matches!(
             comp.cmd,
             Some(Command::Completions { shell: Shell::Bash })
+        ));
+
+        let doc_save =
+            Cli::try_parse_from(["braint", "doc", "save", "project:braint", "./spec.md"]).unwrap();
+        assert!(matches!(
+            doc_save.cmd,
+            Some(Command::Doc {
+                sub: DocSubcommand::Save { .. }
+            })
+        ));
+
+        let doc_ls = Cli::try_parse_from(["braint", "doc", "ls", "--project", "braint"]).unwrap();
+        assert!(matches!(
+            doc_ls.cmd,
+            Some(Command::Doc {
+                sub: DocSubcommand::Ls {
+                    project: Some(_),
+                    ..
+                }
+            })
         ));
     }
 }

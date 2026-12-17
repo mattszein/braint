@@ -1,11 +1,15 @@
-//! Daemon configuration — TOML config, env overrides, bind/token validation, persistent device ID.
+//! Daemon configuration — TOML config, env overrides, document provider config, persistent device ID.
 
+use crate::docs::local_fs::LocalFsProvider;
+use crate::docs::registry::{DocRouteRule, DocumentRegistry};
+use crate::docs::s3::{S3Config, S3Provider};
 use crate::{DaemonError, Result};
 use braint_proto::DeviceId;
 use directories::ProjectDirs;
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const DEFAULT_PORT: u16 = 7432;
 
@@ -24,8 +28,24 @@ pub struct DaemonConfig {
     pub db_path: PathBuf,
     /// Path where the persistent device UUID is stored.
     pub device_id_path: PathBuf,
+    /// Root directory for `local_fs` Document Provider (`<data_dir>/docs` by default).
+    pub docs_dir: PathBuf,
+    /// Whether to run the debounced `notify` watcher on `docs_dir`.
+    pub watch_docs: bool,
+    /// MIME/glob document routing rules evaluated in order.
+    pub doc_routes: Vec<DocRouteRule>,
+    /// Optional S3/MinIO/R2 Document Provider configuration.
+    pub s3: Option<S3Config>,
     /// Directories to scan for plugin executables.
     pub plugin_dirs: Vec<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FileDocumentsConfig {
+    local_dir: Option<PathBuf>,
+    watch: Option<bool>,
+    routes: Option<Vec<DocRouteRule>>,
+    s3: Option<S3Config>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -35,6 +55,7 @@ struct FileConfig {
     timezone: Option<String>,
     data_dir: Option<PathBuf>,
     plugin_dirs: Option<Vec<PathBuf>>,
+    documents: Option<FileDocumentsConfig>,
 }
 
 impl DaemonConfig {
@@ -52,6 +73,10 @@ impl DaemonConfig {
         let mut timezone: Option<String> = None;
         let mut data_dir = default_data_dir;
         let mut plugin_dirs = Vec::new();
+        let mut docs_dir_override: Option<PathBuf> = None;
+        let mut watch_docs = true;
+        let mut doc_routes = Vec::new();
+        let mut s3: Option<S3Config> = None;
 
         if let Some(config_path) = dirs.as_ref().map(|d| d.config_dir().join("config.toml"))
             && config_path.exists()
@@ -81,12 +106,27 @@ impl DaemonConfig {
             if let Some(pdirs) = parsed.plugin_dirs {
                 plugin_dirs = pdirs;
             }
+            if let Some(docs_cfg) = parsed.documents {
+                docs_dir_override = docs_cfg.local_dir;
+                if let Some(w) = docs_cfg.watch {
+                    watch_docs = w;
+                }
+                if let Some(routes) = docs_cfg.routes {
+                    doc_routes = routes;
+                }
+                s3 = docs_cfg.s3;
+            }
         }
 
         if let Ok(env_dir) = std::env::var("BRAINT_DATA_DIR")
             && !env_dir.trim().is_empty()
         {
             data_dir = PathBuf::from(env_dir);
+        }
+        if let Ok(env_docs_dir) = std::env::var("BRAINT_DOCS_DIR")
+            && !env_docs_dir.trim().is_empty()
+        {
+            docs_dir_override = Some(PathBuf::from(env_docs_dir));
         }
         if let Ok(env_bind) = std::env::var("BRAINT_BIND")
             && !env_bind.trim().is_empty()
@@ -108,17 +148,58 @@ impl DaemonConfig {
             timezone = Some(env_tz);
         }
 
+        let docs_dir = docs_dir_override.unwrap_or_else(|| data_dir.join("docs"));
         let cfg = Self {
             bind,
             auth_token,
             timezone,
             db_path: data_dir.join("braint.db"),
             device_id_path: data_dir.join("device_id"),
+            docs_dir,
+            watch_docs,
+            doc_routes,
+            s3,
             data_dir,
             plugin_dirs,
         };
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Build a minimal loopback config rooted at `data_dir` (handy for tests/embedding).
+    pub fn for_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT),
+            auth_token: None,
+            timezone: None,
+            db_path: data_dir.join("braint.db"),
+            device_id_path: data_dir.join("device_id"),
+            docs_dir: data_dir.join("docs"),
+            watch_docs: false,
+            doc_routes: Vec::new(),
+            s3: None,
+            data_dir,
+            plugin_dirs: Vec::new(),
+        }
+    }
+
+    /// Build the active [`DocumentRegistry`] from configured providers and routes.
+    pub fn build_doc_registry(&self) -> Result<DocumentRegistry> {
+        let local = Arc::new(LocalFsProvider::new("local_fs", self.docs_dir.clone()));
+        let mut reg = DocumentRegistry::new(local);
+        if let Some(ref s3_cfg) = self.s3 {
+            let cache_dir = Some(
+                self.data_dir
+                    .join("doc_cache")
+                    .join(s3_cfg.id.as_deref().unwrap_or("s3")),
+            );
+            let s3_prov = S3Provider::from_config(s3_cfg, cache_dir)?;
+            reg.register(Arc::new(s3_prov));
+        }
+        if !self.doc_routes.is_empty() {
+            reg.set_routes(self.doc_routes.clone());
+        }
+        Ok(reg)
     }
 
     /// Validate security and timezone settings at startup.

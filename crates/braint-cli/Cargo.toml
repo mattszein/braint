@@ -15,6 +15,7 @@ name = "braint_cli"
 path = "src/lib.rs"
 
 [dependencies]
+base64 = { workspace = true }
 braint-api = { path = "../braint-api" }
 braint-core = { path = "../braint-core" }
 braint-proto = { path = "../braint-proto" }
