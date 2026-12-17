@@ -7,8 +7,6 @@ use ratatui::{
     widgets::{List, ListItem},
 };
 
-use super::{Panel, PanelCtx};
-
 pub struct ActivityPanel {
     pub lines: Vec<(String, ratatui::style::Color)>,
     pub scroll: usize,
@@ -30,7 +28,7 @@ impl ActivityPanel {
 
     pub fn push_record(&mut self, rec: &ActivityRecord, prepend: bool) {
         let (action, color) = match rec.change_type.as_str() {
-            ct if ct.contains("created") || ct.contains("added") => {
+            ct if ct.contains("created") || ct.contains("added") || ct.contains("upserted") => {
                 ("+", ratatui::style::Color::Green)
             }
             ct if ct.contains("deleted") || ct.contains("removed") => {
@@ -38,8 +36,7 @@ impl ActivityPanel {
             }
             _ => ("~", ratatui::style::Color::Yellow),
         };
-        let id_short = rec.entity_id.to_string();
-        let id_short: String = id_short.chars().take(8).collect();
+        let id_short: String = rec.entity_id.to_string().chars().take(8).collect();
         let preview: String = rec.summary.chars().take(60).collect();
         let line = format!("{action} [{}] {preview}  {id_short}", rec.change_type);
         if prepend {
@@ -62,10 +59,8 @@ impl ActivityPanel {
     pub fn scroll_up(&mut self) {
         self.scroll = self.scroll.saturating_sub(1);
     }
-}
 
-impl Panel for ActivityPanel {
-    fn render(&mut self, f: &mut Frame, area: Rect, _ctx: &PanelCtx) {
+    pub fn render(&self, f: &mut Frame, area: Rect) {
         let visible_h = area.height as usize;
         let items: Vec<ListItem> = self
             .lines

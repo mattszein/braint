@@ -620,7 +620,8 @@ pub async fn dispatch(cli: &Cli) -> Result<()> {
         }
         None => {
             if std::io::stdin().is_terminal() {
-                crate::tui::run(client).await
+                let tui_cfg = CliConfig::load_tui_config();
+                crate::tui::run(client.with_actor("tui"), tui_cfg).await
             } else {
                 let mut raw = String::new();
                 std::io::stdin().read_to_string(&mut raw)?;

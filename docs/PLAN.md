@@ -108,15 +108,15 @@ Goal: Connect Antigravity / Claude Desktop and decouple project documents from c
 
 Goal: Turn the 0.1 TUI from a rough prototype into a fast, cohesive daily workspace.
 
-- [ ] **Kill stringly-typed RPCs:** Replace all `format!("tag {} ...")` / `METHOD_INGEST` hacks with typed `braint-api` calls.
-- [ ] **Fix state architecture:** Replace flat modal booleans (`review_open`, `link_overlay_open`, `assign_mode`, `detail_entry`, `tag_remove_active`, `delete_confirm`) with a single `active_overlay: Option<Overlay>` enum.
-- [ ] **Eliminate per-frame allocations:** Maintain cached filtered/sorted view slices invalidated only on state/filter changes instead of rebuilding and lowercasing `Vec<&Entry>` every render tick.
-- [ ] **Redesign layout around the Core Loop:**
+- [x] **Kill stringly-typed RPCs:** Replace all `format!("tag {} ...")` / `METHOD_INGEST` hacks with typed `braint-api` calls.
+- [x] **Fix state architecture:** Replace flat modal booleans (`review_open`, `link_overlay_open`, `assign_mode`, `detail_entry`, `tag_remove_active`, `delete_confirm`) with a single `active_overlay: Option<Overlay>` enum.
+- [x] **Eliminate per-frame allocations:** Maintain cached filtered/sorted view slices invalidated only on state/filter changes instead of rebuilding and lowercasing `Vec<&Entry>` every render tick.
+- [x] **Redesign layout around the Core Loop:**
   * Add a **Projects & Focus sidebar** (select project or `All` / `Scratch`, toggle Focus Lens with `scope:always` items visibly pinned).
   * Separate **Scratch** (truly untriaged items) from **Tasks / Today**, **Notes**, and **Documents** (with linked doc preview).
   * Add a dedicated **Quick Capture modal** (`n` / `c`) instead of squeezing capture into a 1-line `:` footer.
   * Add an **Interactive Scratch Triage mode** (`T`) stepping through untriaged entries one by one (assign project, kind, `when:today`, tags, or drop).
-- [ ] **Simplify navigation & UX:**
+- [x] **Simplify navigation & UX:**
   * Replace awkward `^h/^l/^j/^k` chords with clean `1-4` view tabs + `Tab` pane switch + Vim `j/k` everywhere, configurable in `config.toml`.
   * Add multi-select (`Space`) for batch `done` / `tag` / `delete`.
   * Keep the good parts from 0.1: color themes (`violet`/`gruvbox`/`nord`), optional subtle `tachyonfx` accents, and `tui_render.rs` snapshot tests.

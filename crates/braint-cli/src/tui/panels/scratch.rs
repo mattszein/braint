@@ -1,172 +1,108 @@
-use braint_proto::{Entry, EntryChange, EntryKind};
+//! Scratch panel — renders truly untriaged entries (without `project:` tags) from `ViewCache`.
+
+use crate::tui::app::App;
+use crate::tui::panels::{render_entry_badges, render_panel_empty};
+use crate::tui::theme;
+use crate::tui::utils::{entry_status, truncate_str};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{List, ListItem, ListState},
+    widgets::{List, ListItem, Paragraph},
 };
 
-use crate::tui::theme;
-use crate::tui::utils::{entry_matches_tag_filter, truncate_str};
+pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
 
-use super::{Panel, PanelCtx};
+    let triage_key = app.keymap.triage.label();
+    let cap_key = app.keymap.capture.label();
+    let sel_key = app.keymap.select.label();
+    let hint =
+        format!("  [{triage_key}] triage untriaged  [{cap_key}] capture  [{sel_key}] select");
+    f.render_widget(
+        Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
+        chunks[0],
+    );
 
-pub struct ScratchPanel {
-    pub entries: Vec<Entry>,
-    pub list_state: ListState,
-}
-
-impl Default for ScratchPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ScratchPanel {
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            list_state: ListState::default(),
-        }
-    }
-
-    pub fn push(&mut self, entry: Entry) {
-        self.entries.insert(0, entry);
+    let list_area = chunks[1];
+    if app.cache.scratch_indices.is_empty() {
+        render_panel_empty(
+            f,
+            list_area,
+            &format!("Scratch is empty. Press [{cap_key}] to capture an idea."),
+        );
+        return;
     }
 
-    pub fn on_change(&mut self, change: EntryChange, entry: Entry) {
-        match change {
-            EntryChange::Created => self.push(entry),
-            EntryChange::Updated => {
-                if let Some(pos) = self.entries.iter().position(|e| e.id == entry.id) {
-                    self.entries[pos] = entry;
-                }
-            }
-            EntryChange::Deleted => {
-                self.entries.retain(|e| e.id != entry.id);
-            }
-        }
-    }
+    let list_width = list_area.width as usize;
+    let has_selection = !app.selected_ids.is_empty();
+    let accent = app.theme.accent;
+    let secondary = app.theme.secondary;
 
-    pub fn next_filtered(&mut self, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let i = self
-            .list_state
-            .selected()
-            .map(|i| (i + 1) % count)
-            .unwrap_or(0);
-        self.list_state.select(Some(i));
-    }
+    let items: Vec<ListItem> = app
+        .cache
+        .scratch_indices
+        .iter()
+        .filter_map(|&idx| app.entries.get(idx))
+        .map(|e| {
+            let status_str = entry_status(e);
+            let glyph = theme::status_glyph(status_str);
+            let glyph_color = app.theme.status_color(status_str);
+            let badge = theme::kind_badge(e.kind);
+            let badge_color = app.theme.kind_color(e.kind);
 
-    pub fn prev_filtered(&mut self, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let i = self
-            .list_state
-            .selected()
-            .map(|i| if i == 0 { count - 1 } else { i - 1 })
-            .unwrap_or(0);
-        self.list_state.select(Some(i));
-    }
-}
+            let first_tag = e.tags.first();
+            let tag_reserve = first_tag.map_or(0, |t| t.len() + 3);
+            let sel_reserve = if has_selection { 4 } else { 0 };
+            let fixed = 18 + tag_reserve + sel_reserve;
+            let title_width = list_width.saturating_sub(fixed);
+            let title_preview = truncate_str(&e.title, title_width);
+            let ago = theme::time_ago(e.created_hlc.physical_ms());
 
-impl Panel for ScratchPanel {
-    fn render(&mut self, f: &mut Frame, area: Rect, ctx: &PanelCtx) {
-        let query = ctx.search_query.to_lowercase();
-        let global_f = ctx.global_filter.to_lowercase();
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(render_entry_badges(
+                e,
+                false,
+                app.selected_ids.contains(&e.id),
+                has_selection,
+                accent,
+                secondary,
+            ));
+            spans.push(Span::styled(glyph, Style::default().fg(glyph_color)));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(badge, Style::default().fg(badge_color)));
+            spans.push(Span::raw(" "));
+            spans.push(Span::raw(title_preview));
 
-        let visible: Vec<&Entry> = self
-            .entries
-            .iter()
-            .filter(|e| match ctx.inspector_tab {
-                1 => matches!(e.kind, EntryKind::Idea),
-                2 => matches!(e.kind, EntryKind::Note),
-                3 => matches!(e.kind, EntryKind::Task),
-                _ => true,
-            })
-            .filter(|e| query.is_empty() || e.title.to_lowercase().contains(&query))
-            .filter(|e| entry_matches_tag_filter(e, ctx.tag_filter))
-            .filter(|e| global_f.is_empty() || e.title.to_lowercase().contains(&global_f))
-            .collect();
-
-        let list_width = area.width as usize;
-        let theme_accent = ctx.theme.accent;
-        let theme_secondary = ctx.theme.secondary;
-        let theme_status_open = ctx.theme.status_open;
-        let theme_status_done = ctx.theme.status_done;
-        let theme_status_blocked = ctx.theme.status_blocked;
-        let theme_status_cancelled = ctx.theme.status_cancelled;
-
-        let items: Vec<ListItem> = visible
-            .iter()
-            .map(|e| {
-                let status_str = crate::tui::utils::entry_status(e);
-                let glyph = theme::status_glyph(status_str);
-                let glyph_color = match status_str {
-                    "done" => theme_status_done,
-                    "blocked" => theme_status_blocked,
-                    "cancelled" => theme_status_cancelled,
-                    _ => theme_status_open,
+            if let Some(t) = first_tag {
+                let chip_style = if t.contains(':') {
+                    Style::default().bg(secondary).fg(Color::Black)
+                } else {
+                    Style::default().bg(Color::DarkGray).fg(Color::White)
                 };
-                let badge = theme::kind_badge(e.kind);
-                let badge_color = match e.kind {
-                    EntryKind::Idea => theme_accent,
-                    EntryKind::Task => theme_secondary,
-                    EntryKind::Note => Color::Yellow,
-                };
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(format!(" {t} "), chip_style));
+            }
+            spans.push(Span::styled(
+                format!(" {ago}"),
+                Style::default().fg(Color::DarkGray),
+            ));
 
-                let fixed = 26usize;
-                let body_width = list_width.saturating_sub(fixed);
-                let body_preview = truncate_str(&e.title, body_width);
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
 
-                let proj = e
-                    .first_project()
-                    .map(|p| format!(" {}", truncate_str(p, 9)))
-                    .unwrap_or_default();
-                let ago = theme::time_ago(e.created_hlc.physical_ms());
+    let list = List::new(items)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▶ ");
 
-                let first_tag: Option<Span> = e.tags.first().map(|t| {
-                    let style = if t.contains(':') {
-                        Style::default().bg(theme_secondary).fg(Color::Black)
-                    } else {
-                        Style::default().bg(Color::DarkGray).fg(Color::White)
-                    };
-                    Span::styled(format!(" {t} "), style)
-                });
-
-                let mut spans = vec![
-                    Span::raw(" "),
-                    Span::styled(glyph, Style::default().fg(glyph_color)),
-                    Span::raw(" "),
-                    Span::styled(badge, Style::default().fg(badge_color)),
-                    Span::raw(" "),
-                    Span::raw(body_preview),
-                ];
-                if let Some(chip) = first_tag {
-                    spans.push(Span::raw(" "));
-                    spans.push(chip);
-                }
-                spans.push(Span::styled(proj, Style::default().fg(theme_secondary)));
-                spans.push(Span::styled(
-                    format!(" {ago}"),
-                    Style::default().fg(Color::DarkGray),
-                ));
-                ListItem::new(Line::from(spans))
-            })
-            .collect();
-
-        let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("▶ ");
-
-        f.render_stateful_widget(list, area, &mut self.list_state);
-    }
+    f.render_stateful_widget(list, list_area, &mut app.scratch_state);
 }
