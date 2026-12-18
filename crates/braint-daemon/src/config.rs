@@ -38,6 +38,8 @@ pub struct DaemonConfig {
     pub s3: Option<S3Config>,
     /// Directories to scan for plugin executables.
     pub plugin_dirs: Vec<PathBuf>,
+    /// Multi-device peer sync configuration.
+    pub sync: braint_sync::SyncConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -56,6 +58,8 @@ struct FileConfig {
     data_dir: Option<PathBuf>,
     plugin_dirs: Option<Vec<PathBuf>>,
     documents: Option<FileDocumentsConfig>,
+    #[serde(default)]
+    sync: braint_sync::SyncConfig,
 }
 
 impl DaemonConfig {
@@ -77,6 +81,7 @@ impl DaemonConfig {
         let mut watch_docs = true;
         let mut doc_routes = Vec::new();
         let mut s3: Option<S3Config> = None;
+        let mut sync = braint_sync::SyncConfig::default();
 
         if let Some(config_path) = dirs.as_ref().map(|d| d.config_dir().join("config.toml"))
             && config_path.exists()
@@ -116,6 +121,7 @@ impl DaemonConfig {
                 }
                 s3 = docs_cfg.s3;
             }
+            sync = parsed.sync;
         }
 
         if let Ok(env_dir) = std::env::var("BRAINT_DATA_DIR")
@@ -148,6 +154,43 @@ impl DaemonConfig {
             timezone = Some(env_tz);
         }
 
+        let sync_token = std::env::var("BRAINT_SYNC_TOKEN")
+            .ok()
+            .filter(|t| !t.trim().is_empty());
+        if let Ok(env_peers) = std::env::var("BRAINT_SYNC_PEERS")
+            && !env_peers.trim().is_empty()
+        {
+            let mut peers = Vec::new();
+            for (idx, raw_item) in env_peers.split(',').enumerate() {
+                let item = raw_item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let (name, url) = match item.split_once('=') {
+                    Some((n, u)) => (n.trim().to_string(), u.trim().to_string()),
+                    None => (format!("peer-{}", idx + 1), item.to_string()),
+                };
+                if name.is_empty() || url.is_empty() {
+                    return Err(DaemonError::Config(format!(
+                        "invalid BRAINT_SYNC_PEERS entry '{item}'; expected name=url"
+                    )));
+                }
+                peers.push(braint_sync::PeerConfig {
+                    name,
+                    url,
+                    auth_token: sync_token.clone(),
+                    priority: 10,
+                });
+            }
+            sync.peers = peers;
+        } else if let Some(tok) = sync_token {
+            for peer in &mut sync.peers {
+                if peer.auth_token.is_none() {
+                    peer.auth_token = Some(tok.clone());
+                }
+            }
+        }
+
         let docs_dir = docs_dir_override.unwrap_or_else(|| data_dir.join("docs"));
         let cfg = Self {
             bind,
@@ -161,6 +204,7 @@ impl DaemonConfig {
             s3,
             data_dir,
             plugin_dirs,
+            sync,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -180,6 +224,7 @@ impl DaemonConfig {
             s3: None,
             data_dir,
             plugin_dirs: Vec::new(),
+            sync: braint_sync::SyncConfig::default(),
         }
     }
 

@@ -576,3 +576,40 @@ async fn remote_ops_merge_idempotently_and_reopen_seeds_clock() {
     let reopened = StorageHandle::open(&db_path, local_dev).unwrap();
     assert!(reopened.clock().current() >= Hlc::pack(now_ms + 100, 2));
 }
+
+#[tokio::test]
+async fn sync_peers_persistence_and_ops_watch_notification() {
+    let (_dir, _db_path, store) = open_test_storage();
+    let mut rx = store.subscribe_ops();
+    let initial_seq = *rx.borrow();
+
+    let _entry = store
+        .create_entry(
+            "cli",
+            CreateEntryRequest {
+                kind: EntryKind::Task,
+                title: "Test watch bump".into(),
+                body: String::new(),
+                status: Some(TaskStatus::Open),
+                tags: vec![],
+            },
+        )
+        .await
+        .unwrap();
+
+    rx.changed().await.unwrap();
+    assert!(*rx.borrow() > initial_seq);
+
+    let peer_dev = DeviceId::generate();
+    let rec = braint_proto::SyncPeerRecord {
+        device_id: peer_dev,
+        name: "homelab".into(),
+        endpoint_url: Some("http://127.0.0.1:7433".into()),
+        last_pulled_hlc: Hlc::pack(500, 1),
+        last_seen_ms: Some(1_700_000_000_000),
+    };
+    store.upsert_sync_peer(rec.clone()).await.unwrap();
+    let peers = store.list_sync_peers().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0], rec);
+}

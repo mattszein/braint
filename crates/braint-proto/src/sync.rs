@@ -196,3 +196,94 @@ pub struct SyncExchangeResponse {
     pub watermark: VectorWatermark,
     pub pull_ops: Vec<SyncOp>,
 }
+
+/// WebSocket message exchanged over `/sync/v1/stream`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SyncStreamMessage {
+    Hello {
+        device_id: DeviceId,
+        watermark: VectorWatermark,
+    },
+    Ops {
+        from_device: DeviceId,
+        ops: Vec<SyncOp>,
+    },
+    Ack {
+        device_id: DeviceId,
+        watermark: VectorWatermark,
+        applied: usize,
+    },
+}
+
+/// Persisted peer metadata row stored in SQLite `sync_peers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPeerRecord {
+    pub device_id: DeviceId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    pub last_pulled_hlc: Hlc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_ms: Option<i64>,
+}
+
+/// Live connection state of a configured sync peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerConnectionState {
+    Online,
+    Syncing,
+    #[default]
+    Offline,
+}
+
+/// Per-peer runtime + persisted sync status (`GET /api/v1/sync/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSyncStatus {
+    pub name: String,
+    pub url: String,
+    pub priority: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<DeviceId>,
+    pub state: PeerConnectionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pulled_hlc: Option<Hlc>,
+}
+
+/// Aggregate node sync status (`GET /api/v1/sync/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStatusResponse {
+    pub device_id: DeviceId,
+    pub local_watermark: VectorWatermark,
+    pub syncing: bool,
+    pub connected_peers: usize,
+    pub total_peers: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_ms: Option<i64>,
+    pub peers: Vec<PeerSyncStatus>,
+}
+
+/// Outcome of syncing against one peer during `POST /api/v1/sync/now`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSyncOutcome {
+    pub name: String,
+    pub url: String,
+    pub ok: bool,
+    pub pulled: usize,
+    pub pushed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Aggregate outcome of an immediate sync run (`POST /api/v1/sync/now`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncNowResponse {
+    pub results: Vec<PeerSyncOutcome>,
+    pub total_pulled: usize,
+    pub total_pushed: usize,
+}

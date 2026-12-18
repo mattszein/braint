@@ -10,7 +10,7 @@ use braint_core::{HlcClock, normalize_tag};
 use braint_proto::{
     CreateEntryRequest, DeviceId, DocumentRef, DocumentRefId, EntityId, Entry, EntryId, EntryKind,
     EntryLink, FieldHlcs, Hlc, HlcStamp, LinkDirection, LinkType, SyncOp, SyncOpId, SyncOpKind,
-    TagPatchRequest, TaskStatus, UpdateEntryRequest,
+    SyncPeerRecord, TagPatchRequest, TaskStatus, UpdateEntryRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use std::collections::BTreeSet;
@@ -924,22 +924,29 @@ fn ensure_entry_stub_for_tag(tx: &Transaction<'_>, entry_id: EntryId) -> Result<
     tx.execute(
         "INSERT OR IGNORE INTO entries
          (id, kind, title, body, status, created_hlc, updated_hlc, deleted_hlc, field_hlcs)
-         VALUES (?1, 'idea', '', '', NULL, 0, 0, NULL, '{}')",
+         VALUES (?1, 'note', '', '', NULL, 0, 0, NULL, '{}')",
         [entry_id.0.as_bytes().as_slice()],
     )?;
     Ok(())
 }
 
+/// Result returned when applying remote sync operations.
+#[derive(Debug, Clone, Default)]
+pub struct ApplyOpsOutcome {
+    pub applied: usize,
+    pub applied_ops: Vec<SyncOp>,
+}
+
 /// Apply remote sync ops deterministically and idempotently in a single SQLite transaction.
 ///
-/// Returns the number of newly applied operations.
-pub fn apply_remote_ops(
+/// Returns the count and exact list of newly applied operations (duplicates skipped).
+pub fn apply_remote_ops_detailed(
     conn: &mut Connection,
     clock: &HlcClock,
     ops: Vec<SyncOp>,
-) -> Result<usize> {
+) -> Result<ApplyOpsOutcome> {
     let tx = conn.transaction()?;
-    let mut applied = 0usize;
+    let mut applied_ops = Vec::new();
 
     for op in ops {
         let already_applied: bool = tx
@@ -1057,9 +1064,44 @@ pub fn apply_remote_ops(
         }
 
         insert_sync_op(&tx, &op)?;
-        applied += 1;
+        applied_ops.push(op);
     }
 
     tx.commit()?;
-    Ok(applied)
+    Ok(ApplyOpsOutcome {
+        applied: applied_ops.len(),
+        applied_ops,
+    })
+}
+
+/// Apply remote sync ops deterministically and idempotently in a single SQLite transaction.
+///
+/// Returns the number of newly applied operations.
+pub fn apply_remote_ops(
+    conn: &mut Connection,
+    clock: &HlcClock,
+    ops: Vec<SyncOp>,
+) -> Result<usize> {
+    Ok(apply_remote_ops_detailed(conn, clock, ops)?.applied)
+}
+
+/// Insert or update peer metadata and watermark in `sync_peers`.
+pub fn upsert_sync_peer(conn: &mut Connection, peer: &SyncPeerRecord) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sync_peers (device_id, name, endpoint_url, last_pulled_hlc, last_seen_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(device_id) DO UPDATE SET
+           name = excluded.name,
+           endpoint_url = COALESCE(excluded.endpoint_url, sync_peers.endpoint_url),
+           last_pulled_hlc = MAX(sync_peers.last_pulled_hlc, excluded.last_pulled_hlc),
+           last_seen_ms = COALESCE(excluded.last_seen_ms, sync_peers.last_seen_ms)",
+        rusqlite::params![
+            peer.device_id.0.as_bytes().as_slice(),
+            peer.name,
+            peer.endpoint_url,
+            peer.last_pulled_hlc.as_i64(),
+            peer.last_seen_ms,
+        ],
+    )?;
+    Ok(())
 }

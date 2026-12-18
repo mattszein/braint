@@ -76,9 +76,26 @@ pub fn render(app: &mut App, f: &mut Frame) {
 }
 
 fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
+    let right_width: u16 = if app.sync_status.total_peers > 0 {
+        let label_len = if app.sync_status.syncing {
+            9
+        } else {
+            format!(
+                "⇄ {}/{}",
+                app.sync_status.connected_peers, app.sync_status.total_peers
+            )
+            .chars()
+            .count() as u16
+                + 3
+        };
+        label_len + 3
+    } else {
+        3
+    };
+
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(0), Constraint::Length(3)])
+        .constraints([Constraint::Min(0), Constraint::Length(right_width)])
         .split(area);
 
     let accent = app.theme.accent;
@@ -222,7 +239,40 @@ fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
 
     f.render_widget(Paragraph::new(Line::from(spans)), chunks[0]);
 
-    if app.daemon_ok {
+    if app.sync_status.total_peers > 0 {
+        let sync_span = if app.sync_status.syncing {
+            Span::styled(
+                "⟳ sync ",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            let color = if app.sync_status.connected_peers == app.sync_status.total_peers {
+                Color::Green
+            } else if app.sync_status.connected_peers > 0 {
+                Color::Yellow
+            } else {
+                Color::DarkGray
+            };
+            Span::styled(
+                format!(
+                    "⇄ {}/{} ",
+                    app.sync_status.connected_peers, app.sync_status.total_peers
+                ),
+                Style::default().fg(color),
+            )
+        };
+        let dot_span = if app.daemon_ok {
+            Span::styled("●", Style::default().fg(Color::Green))
+        } else {
+            Span::styled("○", Style::default().fg(Color::Yellow))
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(vec![sync_span, dot_span])),
+            chunks[1],
+        );
+    } else if app.daemon_ok {
         f.render_widget(
             Paragraph::new(" ●").style(Style::default().fg(Color::Green)),
             chunks[1],

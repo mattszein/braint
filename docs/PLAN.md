@@ -127,14 +127,14 @@ Goal: Turn the 0.1 TUI from a rough prototype into a fast, cohesive daily worksp
 
 Goal: Seamless offline-first sync across laptop, desktop, and homelab (with homelab-offline resilience).
 
-- [ ] Implement `/sync/v1/exchange` (batch pull/push) and `/sync/v1/stream` (live WS op push) in `braint-daemon`.
-- [ ] Build `SyncEngine` in `braint-sync` implementing the hybrid trigger model: debounced live push on local commit, exponential backoff reconnect when offline, watermark catch-up on connect/startup/mobile-open, and 5–10 min periodic safety reconcile.
-- [ ] Write deterministic multi-peer simulation tests:
+- [x] Implement `/sync/v1/exchange` (batch pull/push) and `/sync/v1/stream` (live WS op push) in `braint-daemon`.
+- [x] Build `SyncEngine` in `braint-sync` implementing the hybrid trigger model: debounced live push on local commit, exponential backoff reconnect when offline, watermark catch-up on connect/startup/mobile-open, and 5–10 min periodic safety reconcile.
+- [x] Write deterministic multi-peer simulation tests:
   * Concurrent offline field edits (LWW convergence)
   * Concurrent offline tag adds/removes (Add-Wins convergence)
   * Offline delete vs. edit (tombstone convergence)
   * Transitive sync: `Peer C (Mobile) ↔ Peer A (Laptop) ↔ Peer B (Homelab)` while Homelab was down.
-- [ ] Add `braint sync status` / `braint sync now` CLI commands and live sync status indicator in TUI topbar.
+- [x] Add `braint sync status` / `braint sync now` CLI commands and live sync status indicator in TUI topbar.
 
 ---
 

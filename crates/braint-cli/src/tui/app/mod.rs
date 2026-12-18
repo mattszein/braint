@@ -98,6 +98,14 @@ pub enum FooterMode {
     TagFilter,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TuiSyncStatus {
+    pub connected_peers: usize,
+    pub total_peers: usize,
+    pub syncing: bool,
+    pub last_sync_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum SelectedItem<'a> {
     Entry(&'a Entry),
@@ -151,6 +159,7 @@ pub struct App {
     pub keymap: KeyMap,
     pub throbber_state: ThrobberState,
     pub daemon_ok: bool,
+    pub sync_status: TuiSyncStatus,
     pub effects: EffectManager<EffectId>,
     pub pending_effects: Vec<EffectId>,
     pub last_frame: Instant,
@@ -212,6 +221,7 @@ impl App {
             keymap: KeyMap::from_config(&cfg.keybinds),
             throbber_state: ThrobberState::default(),
             daemon_ok: true,
+            sync_status: TuiSyncStatus::default(),
             effects: EffectManager::default(),
             pending_effects: Vec::new(),
             last_frame: Instant::now(),

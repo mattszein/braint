@@ -47,6 +47,15 @@ pub async fn run<B: Backend>(
         app.load_documents(docs);
     }
 
+    if let Ok(sync) = client.sync_status().await {
+        app.sync_status = super::app::TuiSyncStatus {
+            connected_peers: sync.connected_peers,
+            total_peers: sync.total_peers,
+            syncing: sync.syncing,
+            last_sync_ms: sync.last_sync_ms,
+        };
+    }
+
     if let Ok(rows) = client
         .list_activity(&ListActivityQuery {
             limit: Some(100),
@@ -130,6 +139,19 @@ pub fn apply_ws_event(app: &mut App, event: WsEvent) {
         }
         WsEvent::Activity { record } => {
             app.activity.push_record(&record, true);
+        }
+        WsEvent::SyncStatus {
+            connected_peers,
+            total_peers,
+            syncing,
+            last_sync_ms,
+        } => {
+            app.sync_status = super::app::TuiSyncStatus {
+                connected_peers,
+                total_peers,
+                syncing,
+                last_sync_ms,
+            };
         }
     }
 }

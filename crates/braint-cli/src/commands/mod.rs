@@ -617,15 +617,73 @@ pub async fn dispatch(cli: &Cli) -> Result<()> {
                 Ok(())
             }
         },
-        Some(Command::Sync { sub }) => {
-            let _ = match sub {
-                SyncSubcommand::Status => "status",
-                SyncSubcommand::Now => "now",
-            };
-            Err(CliError::InvalidInput(
-                "`braint sync` commands will be enabled in Phase 5 (Multi-Device Sync)".into(),
-            ))
-        }
+        Some(Command::Sync { sub }) => match sub {
+            SyncSubcommand::Status => {
+                let status = client.sync_status().await?;
+                match mode {
+                    OutputMode::Ndjson => print_json(&status),
+                    OutputMode::Human => {
+                        let active_note = if status.syncing { " (syncing)" } else { "" };
+                        println!(
+                            "device {} | peers {}/{} online{}",
+                            status.device_id,
+                            status.connected_peers,
+                            status.total_peers,
+                            active_note
+                        );
+                        if status.peers.is_empty() {
+                            println!("  (no peers configured)");
+                        } else {
+                            for peer in &status.peers {
+                                let state_str = match peer.state {
+                                    braint_proto::PeerConnectionState::Online => "online",
+                                    braint_proto::PeerConnectionState::Syncing => "syncing",
+                                    braint_proto::PeerConnectionState::Offline => "offline",
+                                };
+                                let err_note = peer
+                                    .last_error
+                                    .as_deref()
+                                    .map(|e| format!(" — {e}"))
+                                    .unwrap_or_default();
+                                println!(
+                                    "  {} [{}] {} (priority {}){}",
+                                    peer.name, state_str, peer.url, peer.priority, err_note
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            SyncSubcommand::Now => {
+                let res = client.sync_now().await?;
+                match mode {
+                    OutputMode::Ndjson => print_json(&res),
+                    OutputMode::Human => {
+                        println!(
+                            "sync finished: pushed {} op(s), pulled {} op(s)",
+                            res.total_pushed, res.total_pulled
+                        );
+                        for r in &res.results {
+                            if r.ok {
+                                println!(
+                                    "  {} ({}): pushed {}, pulled {}",
+                                    r.name, r.url, r.pushed, r.pulled
+                                );
+                            } else {
+                                println!(
+                                    "  {} ({}): failed — {}",
+                                    r.name,
+                                    r.url,
+                                    r.error.as_deref().unwrap_or("unknown error")
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+        },
         Some(Command::Completions { shell }) => {
             let mut cmd = Cli::command();
             clap_complete::generate(*shell, &mut cmd, "braint", &mut std::io::stdout());
