@@ -88,7 +88,7 @@ async fn fts5_search_and_combined_filters() {
         .create_entry(
             "cli",
             CreateEntryRequest {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "Solar battery backup".into(),
                 body: "Check LiFePO4 inverter specs".into(),
                 status: None,
@@ -215,7 +215,7 @@ async fn tag_or_set_add_remove_readd_and_sync_ops() {
         .create_entry(
             "cli",
             CreateEntryRequest {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "Tag lifecycle test".into(),
                 body: "".into(),
                 status: None,
@@ -397,7 +397,7 @@ async fn short_id_prefix_resolution_and_ambiguity() {
         .create_entry(
             "cli",
             CreateEntryRequest {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "First".into(),
                 body: "".into(),
                 status: None,
@@ -418,7 +418,7 @@ async fn short_id_prefix_resolution_and_ambiguity() {
         .create_entry(
             "cli",
             CreateEntryRequest {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "Second".into(),
                 body: "".into(),
                 status: None,
@@ -474,7 +474,7 @@ async fn recurring_templates_indexed_query_and_atomic_spawn() {
         .create_entry(
             "cli",
             CreateEntryRequest {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "Not a task".into(),
                 body: "".into(),
                 status: None,

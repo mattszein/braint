@@ -1,5 +1,5 @@
-use crate::tui::App;
-use crate::tui::app::ReviewLens;
+use crate::tui::app::App;
+use crate::tui::app::overlay::{ReviewLens, ReviewState};
 use crate::tui::utils::{centered_rect, truncate_str};
 use ratatui::{
     Frame,
@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
+pub fn render(app: &mut App, state: &ReviewState, f: &mut Frame, area: Rect) {
     let popup = centered_rect(70, 22, area);
     f.render_widget(Clear, popup);
 
@@ -26,7 +26,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
         Style::default().fg(Color::DarkGray),
     )];
     for lens in lenses {
-        let style = if lens == app.review_lens {
+        let style = if lens == state.lens {
             Style::default()
                 .fg(Color::Black)
                 .bg(accent)
@@ -40,14 +40,18 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
 
     let mut lines: Vec<Line> = vec![Line::from(""), Line::from(lens_spans), Line::from("")];
 
-    if app.review_entries.is_empty() {
+    if state.entries.is_empty() {
         lines.push(Line::from(Span::styled(
             "  No done tasks in this window.",
             Style::default().fg(Color::DarkGray),
         )));
     } else {
         let w = popup.width.saturating_sub(6) as usize;
-        for e in &app.review_entries {
+        for e in state
+            .entries
+            .iter()
+            .take((popup.height as usize).saturating_sub(6))
+        {
             lines.push(Line::from(vec![
                 Span::styled("  ✓ ", Style::default().fg(app.theme.status_done)),
                 Span::raw(truncate_str(&e.title, w)),
@@ -66,7 +70,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(accent))
-                .title(" Review "),
+                .title(" Review Done Tasks "),
         )
         .style(Style::default().bg(Color::Black));
     f.render_widget(review, popup);

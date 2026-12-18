@@ -1,65 +1,78 @@
-//! Top-level frame layout: splits the terminal area and delegates to domain modules.
+//! Top-level Phase 4 frame layout — ensures cached views and delegates to panels & overlays.
 
 use std::time::Instant;
 
-use super::app::{App, AppView, Mode, PanelFocus};
+use super::app::{App, FooterMode, MainTab, PaneFocus, SidebarFilter, WorkspaceView};
 use super::overlays;
-use super::panels::{Panel, PanelCtx};
-use super::theme;
-use super::utils::{entry_status, truncate_str};
-use braint_proto::EntryKind;
+use super::panels;
+use super::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Tabs},
+    widgets::{Block, BorderType, Borders, Paragraph},
 };
 use throbber_widgets_tui::Throbber;
+
+/// Consistent outer pane border: bright static neon (`BorderType::Thick`) when focused,
+/// muted `Rounded` border when unfocused. Zero animated border effects.
+pub fn pane_block(title: String, focused: bool, theme: &Theme) -> Block<'static> {
+    if focused {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Thick)
+            .border_style(
+                Style::default()
+                    .fg(theme.border_focus)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .title(title)
+            .title_style(
+                Style::default()
+                    .fg(theme.border_focus)
+                    .add_modifier(Modifier::BOLD),
+            )
+    } else {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme.border_dim))
+            .title(title)
+            .title_style(Style::default().fg(Color::Gray))
+    }
+}
 
 pub fn render(app: &mut App, f: &mut Frame) {
     let elapsed = app.last_frame.elapsed();
     app.last_frame = Instant::now();
 
-    let size = f.area();
+    app.ensure_cache();
 
+    let size = f.area();
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(6),
             Constraint::Length(1),
         ])
         .split(size);
 
     render_topbar(app, f, outer[0]);
     match app.view {
-        AppView::Inspector => render_inspector(app, f, outer[1]),
-        AppView::WeekPlanner => render_week_planner(app, f, outer[1]),
+        WorkspaceView::Core => render_core_workspace(app, f, outer[1]),
+        WorkspaceView::WeekPlanner => render_week_planner(app, f, outer[1]),
     }
-    render_detail_strip(app, f, outer[2]);
-    render_footer(app, f, outer[3]);
+    render_footer(app, f, outer[2]);
 
-    if app.mode == Mode::Help {
-        overlays::help::render(app, f, size);
-    }
-    if app.detail_entry.is_some() {
-        overlays::detail::render(app, f, size);
-    }
-    if app.review_open {
-        overlays::review::render(app, f, size);
-    }
-    if app.link_overlay_open {
-        overlays::link::render(app, f, size);
-    }
-    if app.assign_mode {
-        render_assign_overlay(app, f, size);
-    }
+    overlays::render(app, f, size);
 
-    let fx_elapsed = tachyonfx::Duration::from_millis(elapsed.as_millis() as u32);
-    app.effects
-        .process_effects(fx_elapsed, f.buffer_mut(), size);
+    if app.effects_enabled {
+        let fx_elapsed = tachyonfx::Duration::from_millis(elapsed.as_millis() as u32);
+        app.effects
+            .process_effects(fx_elapsed, f.buffer_mut(), size);
+    }
 }
 
 fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
@@ -68,40 +81,142 @@ fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
         .constraints([Constraint::Min(0), Constraint::Length(3)])
         .split(area);
 
-    let view_label = match app.view {
-        AppView::Inspector => "inspector",
-        AppView::WeekPlanner => "week planner",
-    };
+    let accent = app.theme.accent;
+    let secondary = app.theme.secondary;
+
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(
             "braint",
-            Style::default()
-                .fg(app.theme.accent)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            format!(" · {view_label}"),
-            Style::default().fg(Color::DarkGray),
+        Span::raw("  "),
+    ];
+
+    let tabs = [
+        (
+            MainTab::Tasks,
+            app.keymap.tab_tasks.label(),
+            app.cache.tab_counts[0],
+        ),
+        (
+            MainTab::Notes,
+            app.keymap.tab_notes.label(),
+            app.cache.tab_counts[1],
+        ),
+        (
+            MainTab::Documents,
+            app.keymap.tab_docs.label(),
+            app.cache.tab_counts[2],
         ),
     ];
+
+    for (tab, key_lbl, count) in tabs {
+        let active = app.view == WorkspaceView::Core && app.main_tab == tab;
+        let label = format!(" [{key_lbl}] {}({count}) ", tab.label());
+        let style = if active {
+            Style::default()
+                .fg(Color::Black)
+                .bg(accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        spans.push(Span::styled(label, style));
+        spans.push(Span::raw(" "));
+    }
+
+    let week_active = app.view == WorkspaceView::WeekPlanner;
+    let week_style = if week_active {
+        Style::default()
+            .fg(Color::Black)
+            .bg(secondary)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    spans.push(Span::styled(
+        format!(" [{}] Week ", app.keymap.week.label()),
+        week_style,
+    ));
+    spans.push(Span::raw(" "));
+
+    let act_style = if app.show_activity {
+        Style::default()
+            .fg(Color::Black)
+            .bg(secondary)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    spans.push(Span::styled(
+        format!(" [{}] Activity ", app.keymap.activity.label()),
+        act_style,
+    ));
+
+    if let Some(ref sc) = app.scope_filter {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(" scope:{sc} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    if let Some(ref proj) = app.focus_project {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(" ◉ focus:{proj} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if let SidebarFilter::Project(ref proj) = app.sidebar_filter {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(" proj:{proj} "),
+            Style::default().fg(secondary),
+        ));
+    } else if app.sidebar_filter == SidebarFilter::Scratch {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            " ◇ Scratch ",
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+
+    if let Some(ref cat) = app.category_filter {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(" cat:{cat} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(secondary)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     if !app.search_query.is_empty() {
         spans.push(Span::styled(
             format!("  /\"{}\"", app.search_query),
-            Style::default().fg(app.theme.accent),
+            Style::default().fg(accent),
         ));
     }
     if !app.tag_filter.is_empty() {
         spans.push(Span::styled(
             format!("  #\"{}\"", app.tag_filter),
-            Style::default().fg(app.theme.secondary),
+            Style::default().fg(secondary),
         ));
     }
-    if !app.global_filter.is_empty() {
+    if !app.selected_ids.is_empty() {
         spans.push(Span::styled(
-            format!("  *\"{}\"", app.global_filter),
-            Style::default().fg(Color::Yellow),
+            format!("  [{} sel]", app.selected_ids.len()),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
         ));
     }
 
@@ -118,331 +233,154 @@ fn render_topbar(app: &mut App, f: &mut Frame, area: Rect) {
     }
 }
 
-fn render_inspector(app: &mut App, f: &mut Frame, area: Rect) {
+fn render_core_workspace(app: &mut App, f: &mut Frame, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+        .constraints([
+            Constraint::Percentage(22),
+            Constraint::Percentage(44),
+            Constraint::Percentage(34),
+        ])
         .split(area);
 
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(cols[1]);
+    if app.show_activity {
+        let left = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(cols[0]);
+        render_sidebar_pane(app, f, left[0]);
+        render_activity_pane(app, f, left[1]);
+    } else {
+        render_sidebar_pane(app, f, cols[0]);
+    }
 
-    render_left_panel(app, f, cols[0]);
-    render_tasks_panel(app, f, right[0]);
-    render_activity_panel(app, f, right[1]);
+    render_main_pane(app, f, cols[1]);
+    panels::preview::render(app, f, cols[2]);
+}
+
+fn render_sidebar_pane(app: &mut App, f: &mut Frame, area: Rect) {
+    let focused = app.pane_focus == PaneFocus::Sidebar;
+    let focus_tag = app
+        .focus_project
+        .as_ref()
+        .map(|p| format!(" ★ {p} "))
+        .unwrap_or_default();
+    let block = pane_block(format!(" Organize{focus_tag}"), focused, &app.theme);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    panels::sidebar::render(app, f, inner);
+}
+
+fn render_main_pane(app: &mut App, f: &mut Frame, area: Rect) {
+    let focused = app.pane_focus == PaneFocus::Main;
+    let scope_part = app
+        .scope_filter
+        .as_deref()
+        .map(|s| format!("scope:{s} · "))
+        .unwrap_or_default();
+    let proj_part = match &app.sidebar_filter {
+        SidebarFilter::All => "All".to_string(),
+        SidebarFilter::Scratch => "Scratch".to_string(),
+        SidebarFilter::Project(p) => format!("project:{p}"),
+    };
+    let cat_part = app
+        .category_filter
+        .as_deref()
+        .map(|c| format!(" · cat:{c}"))
+        .unwrap_or_default();
+    let count = app.cache.tab_counts[app.main_tab.index()];
+    let block = pane_block(
+        format!(
+            " {} ({count}) · {scope_part}{proj_part}{cat_part} ",
+            app.main_tab.label()
+        ),
+        focused,
+        &app.theme,
+    );
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    app.materialize_pane_effects(area, focused);
+
+    match app.main_tab {
+        MainTab::Tasks => panels::tasks::render(app, f, inner),
+        MainTab::Notes => panels::notes::render(app, f, inner),
+        MainTab::Documents => panels::documents::render(app, f, inner),
+    }
+}
+
+fn render_activity_pane(app: &mut App, f: &mut Frame, area: Rect) {
+    let focused = app.pane_focus == PaneFocus::Activity;
+    let block = pane_block(" Activity ".to_string(), focused, &app.theme);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    app.activity.render(f, inner);
 }
 
 fn render_week_planner(app: &mut App, f: &mut Frame, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
+        .constraints([Constraint::Percentage(28), Constraint::Percentage(72)])
         .split(area);
 
-    render_pool_panel(app, f, cols[0]);
-    render_week_grid_panel(app, f, cols[1]);
+    render_pool_pane(app, f, cols[0]);
+    render_week_grid_pane(app, f, cols[1]);
 }
 
-fn render_pool_panel(app: &mut App, f: &mut Frame, area: Rect) {
-    let focused = app.panel_focus == PanelFocus::Pool;
-    let border_color = if focused {
-        app.theme.accent
-    } else {
-        app.theme.border_dim
-    };
-
-    let count = app.pool.entries.len();
-    let title = format!(" Unassigned ({count}) ");
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
-        .title(title);
-
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    app.materialize_pane_effects(area, focused);
-
-    let ctx = PanelCtx {
-        theme: &app.theme,
+fn render_pool_pane(app: &mut App, f: &mut Frame, area: Rect) {
+    let focused = app.pane_focus == PaneFocus::Pool;
+    let count = app.cache.pool_indices.len();
+    let block = pane_block(
+        format!(" Unscheduled Tasks ({count}) "),
         focused,
-        inspector_tab: app.inspector_tab,
-        search_query: &app.search_query,
-        tag_filter: &app.tag_filter,
-        global_filter: &app.global_filter,
-    };
-    app.pool.render(f, inner, &ctx);
-}
-
-fn render_week_grid_panel(app: &mut App, f: &mut Frame, area: Rect) {
-    let focused = app.panel_focus == PanelFocus::WeekGrid;
-    let border_color = if focused {
-        app.theme.accent
-    } else {
-        app.theme.border_dim
-    };
-
-    let dates = app.week.dates();
-    let week_label = crate::tui::panels::week::week_title(&dates);
-    let title = format!(" {week_label} ");
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
-        .title(title);
-
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    app.materialize_pane_effects(area, focused);
-
-    let ctx = PanelCtx {
-        theme: &app.theme,
-        focused,
-        inspector_tab: app.inspector_tab,
-        search_query: &app.search_query,
-        tag_filter: &app.tag_filter,
-        global_filter: &app.global_filter,
-    };
-    app.week.render(f, inner, &ctx);
-}
-
-fn render_left_panel(app: &mut App, f: &mut Frame, area: Rect) {
-    let focused = app.panel_focus == PanelFocus::Left;
-    let border_color = if focused {
-        app.theme.accent
-    } else {
-        app.theme.border_dim
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
-        .title(" Entry ");
-
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    app.materialize_pane_effects(area, focused);
-
-    let inner_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(0)])
-        .split(inner);
-
-    let (all_c, ideas_tab_c, notes_c, tasks_c) = app.tab_counts();
-    let tab_titles = vec![
-        format!(" all({all_c}) "),
-        format!(" ideas({ideas_tab_c}) "),
-        format!(" notes({notes_c}) "),
-        format!(" tasks({tasks_c}) "),
-    ];
-    let accent = app.theme.accent;
-    let tabs = Tabs::new(tab_titles)
-        .select(app.inspector_tab)
-        .style(Style::default().fg(Color::DarkGray))
-        .highlight_style(Style::default().fg(accent).add_modifier(Modifier::BOLD))
-        .divider("│");
-    f.render_widget(tabs, inner_chunks[0]);
-
-    let ctx = PanelCtx {
-        theme: &app.theme,
-        focused,
-        inspector_tab: app.inspector_tab,
-        search_query: &app.search_query,
-        tag_filter: &app.tag_filter,
-        global_filter: &app.global_filter,
-    };
-
-    app.scratch.render(f, inner_chunks[1], &ctx);
-}
-
-fn render_tasks_panel(app: &mut App, f: &mut Frame, area: Rect) {
-    let focused = app.panel_focus == PanelFocus::Today;
-    let border_color = if focused {
-        app.theme.accent
-    } else {
-        app.theme.border_dim
-    };
-
-    let date_filter = app.tasks.date_filter;
-    let panel_len = app.tasks.panel_entries(date_filter).len();
-    let title = format!(
-        " Tasks ({}) [{} · {}] ",
-        panel_len,
-        app.tasks.status_filter.label(),
-        app.tasks.date_filter.label()
+        &app.theme,
     );
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
-        .title(title);
-
     let inner = block.inner(area);
     f.render_widget(block, area);
-
-    app.materialize_pane_effects(area, focused);
-
-    let ctx = PanelCtx {
-        theme: &app.theme,
-        focused,
-        inspector_tab: app.inspector_tab,
-        search_query: &app.search_query,
-        tag_filter: &app.tag_filter,
-        global_filter: &app.global_filter,
-    };
-    app.tasks.render(f, inner, &ctx);
+    panels::pool::render(app, f, inner);
 }
 
-fn render_activity_panel(app: &mut App, f: &mut Frame, area: Rect) {
-    let focused = app.panel_focus == PanelFocus::Activity;
-    let border_color = if focused {
-        app.theme.accent
-    } else {
-        app.theme.border_dim
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
-        .title(" Activity ");
-
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    app.materialize_pane_effects(area, focused);
-
-    let ctx = PanelCtx {
-        theme: &app.theme,
+fn render_week_grid_pane(app: &mut App, f: &mut Frame, area: Rect) {
+    let focused = app.pane_focus == PaneFocus::WeekGrid;
+    let dates = panels::week::current_week_dates(app.week_offset);
+    let week_label = panels::week::week_title(&dates);
+    let block = pane_block(
+        format!(" {week_label}   [H/L] prev/next week "),
         focused,
-        inspector_tab: app.inspector_tab,
-        search_query: &app.search_query,
-        tag_filter: &app.tag_filter,
-        global_filter: &app.global_filter,
-    };
-    app.activity.render(f, inner, &ctx);
-}
-
-fn render_detail_strip(app: &App, f: &mut Frame, area: Rect) {
-    let title = match app.cursor_entry() {
-        Some(e) => {
-            let id_str = e.id.to_string();
-            format!(" {} · {} ", theme::kind_badge(e.kind), &id_str[..8])
-        }
-        None => " Detail ".to_string(),
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(app.theme.border_dim))
-        .title(title);
-
+        &app.theme,
+    );
     let inner = block.inner(area);
     f.render_widget(block, area);
-
-    let entry = match app.cursor_entry() {
-        Some(e) => e,
-        None => {
-            f.render_widget(
-                Paragraph::new("  Navigate to an entry to see details.")
-                    .style(Style::default().fg(Color::DarkGray)),
-                inner,
-            );
-            return;
-        }
-    };
-
-    let status_str = entry_status(entry);
-    let glyph = theme::status_glyph(status_str);
-    let glyph_color = app.theme.status_color(status_str);
-    let badge = theme::kind_badge(entry.kind);
-    let badge_color = app.theme.kind_color(entry.kind);
-    let proj = entry.first_project().unwrap_or("—");
-    let id_short = entry.id.short();
-    let created_ago = theme::time_ago(entry.created_hlc.physical_ms());
-    let modified_ago = theme::time_ago(entry.updated_hlc.physical_ms());
-
-    let body_width = inner.width.saturating_sub(8) as usize;
-    let body_preview = truncate_str(&entry.title, body_width);
-
-    let is_todo = entry.kind == EntryKind::Task;
-    let hint = if is_todo {
-        "  [d] done  [c] cancel  [b] block  [L] link  [Enter] detail  [^h/l] panel"
-    } else {
-        "  [Enter] detail  [Tab] tabs  [^h/l] panel  [/] filter  [#] tags"
-    };
-
-    let mut tag_spans: Vec<Span> = vec![Span::styled(
-        "  Tags: ",
-        Style::default().fg(Color::DarkGray),
-    )];
-    if entry.tags.is_empty() {
-        tag_spans.push(Span::styled("—", Style::default().fg(Color::DarkGray)));
-    } else {
-        let secondary = app.theme.secondary;
-        for t in &entry.tags {
-            let style = if t.contains(':') {
-                Style::default().bg(secondary).fg(Color::Black)
-            } else {
-                Style::default().bg(Color::DarkGray).fg(Color::White)
-            };
-            tag_spans.push(Span::styled(format!(" {t} "), style));
-            tag_spans.push(Span::raw(" "));
-        }
-    }
-
-    let lines = vec![
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(glyph, Style::default().fg(glyph_color)),
-            Span::raw(" "),
-            Span::styled(
-                badge,
-                Style::default()
-                    .fg(badge_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" · {proj} · {id_short} · created {created_ago} · modified {modified_ago}"),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("  Body: ", Style::default().fg(Color::DarkGray)),
-            Span::raw(body_preview),
-        ]),
-        Line::from(tag_spans),
-        Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))),
-    ];
-
-    f.render_widget(Paragraph::new(lines), inner);
+    panels::week::render(app, f, inner);
 }
 
 fn render_footer(app: &App, f: &mut Frame, area: Rect) {
-    match app.mode {
-        Mode::Command | Mode::TagFilter => {
-            let text = match app.mode {
-                Mode::Command => format!(" :{}_", app.command),
-                Mode::TagFilter => format!(" #{}_", app.tag_filter),
-                _ => unreachable!(),
-            };
+    match app.footer_mode {
+        FooterMode::Command => {
             f.render_widget(
-                Paragraph::new(text).style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                Paragraph::new(format!(" :{}_", app.command))
+                    .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
                 area,
             );
             return;
         }
-        Mode::GlobalFilter => {
-            let text = format!("  *\"{}_\"", app.global_filter);
+        FooterMode::Search => {
             f.render_widget(
-                Paragraph::new(text).style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                Paragraph::new(format!(" /{}_", app.search_query))
+                    .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
                 area,
             );
             return;
         }
-        _ => {}
+        FooterMode::TagFilter => {
+            f.render_widget(
+                Paragraph::new(format!(" #{}_", app.tag_filter))
+                    .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+                area,
+            );
+            return;
+        }
+        FooterMode::Normal => {}
     }
 
     if !app.status.is_empty() {
@@ -458,17 +396,79 @@ fn render_footer(app: &App, f: &mut Frame, area: Rect) {
         return;
     }
 
-    let text = match app.panel_focus {
-        PanelFocus::Left => " j/k  Tab/] tabs  / search  * global  ^h/l panel  ? help  :q quit",
-        PanelFocus::Today => {
-            " j/k  d done  c cancel  b block  s status  w when  ^h left  ^j activity  Esc back"
-        }
-        PanelFocus::Activity => " j/k scroll  ^k today  ^h left  Esc back  :q quit",
-        PanelFocus::Pool => {
-            " j/k  a assign  ^l week  <H prev week  >L next week  Esc inspector  ? help"
-        }
-        PanelFocus::WeekGrid => {
-            " h/l day  j/k task  ^h pool  <H prev week  >L next week  Esc inspector  ? help"
+    let k = &app.keymap;
+    let text = if !app.selected_ids.is_empty() {
+        format!(
+            " Batch ({}): [{}] done  [{}] tag  [{}] delete  [{}] toggle  [Esc] clear selection",
+            app.selected_ids.len(),
+            k.done.label(),
+            k.tag_add.label(),
+            k.delete.label(),
+            k.select.label()
+        )
+    } else {
+        match app.pane_focus {
+            PaneFocus::Sidebar => format!(
+                " j/k select  Enter filter  [{}] Scope  [{}] Focus  [{}] Activity  [1-3] tabs  [{}] help",
+                k.cycle_scope.label(),
+                k.focus.label(),
+                k.activity.label(),
+                k.help.label()
+            ),
+            PaneFocus::Main => match app.main_tab {
+                MainTab::Tasks => format!(
+                    " [{}] done [{}] cancel [{}] block [{}] doing  [s] status [w] date  [{}] cap  [{}] scope  [{}] help",
+                    k.done.label(),
+                    k.cancel.label(),
+                    k.block.label(),
+                    k.doing.label(),
+                    k.capture.label(),
+                    k.cycle_scope.label(),
+                    k.help.label()
+                ),
+                MainTab::Notes => format!(
+                    " [{}] triage scratch  [{}] capture  [{}] select  [{}] tag  [{}] link  Enter detail  [{}] help",
+                    k.triage.label(),
+                    k.capture.label(),
+                    k.select.label(),
+                    k.tag_add.label(),
+                    k.link.label(),
+                    k.help.label()
+                ),
+                MainTab::Documents => format!(
+                    " j/k select  [{}] link  [{}] rm ref  [{}] preview pane  [{}] focus  [{}] activity  [{}] help",
+                    k.link.label(),
+                    k.delete.label(),
+                    k.next_pane.label(),
+                    k.focus.label(),
+                    k.activity.label(),
+                    k.help.label()
+                ),
+            },
+            PaneFocus::Preview => format!(
+                " j/k scroll content  [{}] next pane  [{}] main  [{}] activity  [{}] help",
+                k.next_pane.label(),
+                k.prev_pane.label(),
+                k.activity.label(),
+                k.help.label()
+            ),
+            PaneFocus::Activity => format!(
+                " j/k scroll activity  [{}] hide activity  [{}] pane  [{}] help  [{}] quit",
+                k.activity.label(),
+                k.next_pane.label(),
+                k.help.label(),
+                k.quit.label()
+            ),
+            PaneFocus::Pool => format!(
+                " j/k nav  [a] assign day  [{}] week grid  [H/L] prev/next week  [Esc] core  [{}] help",
+                k.next_pane.label(),
+                k.help.label()
+            ),
+            PaneFocus::WeekGrid => format!(
+                " h/l day  j/k task  [r] unschedule  [H/L] week  [{}] pool  [Esc] core  [{}] help",
+                k.next_pane.label(),
+                k.help.label()
+            ),
         }
     };
 
@@ -476,52 +476,4 @@ fn render_footer(app: &App, f: &mut Frame, area: Rect) {
         Paragraph::new(text).style(Style::default().fg(Color::Black).bg(app.theme.accent)),
         area,
     );
-}
-
-fn render_assign_overlay(app: &mut App, f: &mut Frame, area: Rect) {
-    use crate::tui::panels::week::{current_week_dates, date_label};
-    use crate::tui::utils::centered_rect;
-
-    let popup = centered_rect(60, 9, area);
-    f.render_widget(Clear, popup);
-
-    let dates = current_week_dates(app.week.week_offset);
-    let mut lines = vec![
-        Line::from(""),
-        Line::from(Span::styled(
-            "  Assign to day:",
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-
-    let mut day_spans: Vec<Span> = vec![Span::raw("  ")];
-    for (i, date) in dates.iter().enumerate() {
-        let label = date_label(date);
-        let style = if i == app.assign_day_cursor {
-            Style::default()
-                .fg(Color::Black)
-                .bg(app.theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(app.theme.accent)
-        };
-        day_spans.push(Span::styled(format!(" [{label}] "), style));
-    }
-    lines.push(Line::from(day_spans));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "  [h/l] navigate  [Enter] confirm  [Esc] cancel",
-        Style::default().fg(Color::DarkGray),
-    )));
-
-    let paragraph = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(app.theme.accent))
-                .title(" Assign Task "),
-        )
-        .style(Style::default().bg(Color::Black));
-    f.render_widget(paragraph, popup);
 }

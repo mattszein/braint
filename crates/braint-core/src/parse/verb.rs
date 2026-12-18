@@ -44,9 +44,8 @@ impl BuiltinVerb {
     /// Entry kind created by this verb, if it is a creation verb.
     pub const fn entry_kind(self) -> Option<EntryKind> {
         match self {
-            Self::Idea => Some(EntryKind::Idea),
             Self::Task => Some(EntryKind::Task),
-            Self::Note => Some(EntryKind::Note),
+            Self::Idea | Self::Note => Some(EntryKind::Note),
             _ => None,
         }
     }
@@ -91,7 +90,8 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
         if k.is_empty() || v.is_empty() {
             return None;
         }
-        return Some(format!("{k}:{v}"));
+        let canon_k = if k == "cat" { "category" } else { k };
+        return Some(format!("{canon_k}:{v}"));
     }
     let name = trimmed.trim_start_matches('#');
     if name.is_empty() {
@@ -160,11 +160,14 @@ fn tokenize_quotes(input: &str) -> Result<Vec<Token>> {
 
 const PRINCIPAL_TAG_PREFIXES: &[&str] = &[
     "project:",
+    "scope:",
+    "category:",
+    "cat:",
+    "pin:",
     "priority:",
     "when:",
     "due:",
     "repeat:",
-    "scope:",
     "kind:",
 ];
 
@@ -211,6 +214,9 @@ fn parse_with_tokens(
     let mut status: Option<TaskStatus> = None;
     let mut projects: Vec<String> = Vec::new();
     let mut add_tags: Vec<String> = Vec::new();
+    if builtin == Some(BuiltinVerb::Idea) {
+        push_unique(&mut add_tags, "#idea".to_string());
+    }
     let mut remove_tags: Vec<String> = Vec::new();
     let mut text_accum: Vec<String> = Vec::new();
     let mut positional: Vec<String> = Vec::new();

@@ -1,66 +1,125 @@
-use crate::tui::App;
-use crate::tui::effects::{EffectId, overlay_open_effect};
+use crate::tui::app::App;
+use crate::tui::effects::EffectId;
+use crate::tui::overlays::trigger_open_effect;
 use crate::tui::utils::centered_rect;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
 pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
-    let popup = centered_rect(64, 26, area);
+    let popup = centered_rect(72, 26, area);
     f.render_widget(Clear, popup);
+    trigger_open_effect(app, EffectId::HelpOpen, popup);
 
-    if app.pending_effects.contains(&EffectId::HelpOpen) {
-        app.pending_effects.retain(|k| *k != EffectId::HelpOpen);
-        app.effects
-            .add_unique_effect(EffectId::HelpOpen, overlay_open_effect().with_area(popup));
-    }
+    let k = &app.keymap;
+    let accent = app.theme.accent;
+    let row = |key_label: String, desc: &str| {
+        Line::from(vec![
+            Span::styled(
+                format!("  {key_label:<14}"),
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(desc.to_string()),
+        ])
+    };
 
     let help_text = vec![
-        Line::from(vec![Span::styled(
-            " Keybindings",
+        Line::from(Span::styled(
+            " Navigation & Views (configurable via [tui.keybinds] in config.toml)",
             Style::default().add_modifier(Modifier::BOLD),
-        )]),
+        )),
+        row(
+            format!("{}-{}/Tabs", k.tab_tasks.label(), k.tab_docs.label()),
+            "switch view: Tasks / Notes / Docs",
+        ),
+        row(
+            format!("{}/{}", k.next_pane.label(), k.prev_pane.label()),
+            "cycle focus pane (Organize ↔ [Activity] ↔ Main ↔ Preview)",
+        ),
+        row(
+            k.cycle_scope.label(),
+            "cycle life Scope filter (All / work / personal / hobbies)",
+        ),
+        row(
+            k.activity.label(),
+            "toggle Activity log below Organize sidebar",
+        ),
+        row(
+            "j/k or ↑/↓".into(),
+            "move selection / scroll preview or activity",
+        ),
+        row(
+            "h / l".into(),
+            "focus Sidebar/Main or move columns in Week Planner",
+        ),
+        row(k.week.label(), "toggle Week Planner view"),
+        row(
+            k.focus.label(),
+            "toggle Focus Lens on selected/current project (pin:always stays visible)",
+        ),
         Line::from(""),
-        Line::from("  j / ↓       navigate down"),
-        Line::from("  k / ↑       navigate up"),
-        Line::from("  Tab / ]     cycle inspector tabs forward (left panel only)"),
-        Line::from("  Shift+Tab / [  cycle inspector tabs backward"),
-        Line::from("  Ctrl+h      focus left panel"),
-        Line::from("  Ctrl+l      focus Today panel"),
-        Line::from("  Ctrl+j      Today → Activity"),
-        Line::from("  Ctrl+k      Activity → Today"),
-        Line::from("  :           command mode"),
-        Line::from("  /           search (filter by body text)"),
-        Line::from("  #           tag filter"),
-        Line::from("  *           global filter (body substring, all panels)"),
-        Line::from("  Enter       open full detail overlay"),
-        Line::from("  Esc         back / close"),
-        Line::from("  ?           toggle this help"),
-        Line::from("  :q          quit"),
+        Line::from(Span::styled(
+            " Capture, Triage & Filters",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        row(k.capture.label(), "open Quick Capture modal (or 'c')"),
+        row(k.triage.label(), "start Interactive Scratch Triage wizard"),
+        row(k.search.label(), "search text across entries & documents"),
+        row(k.tag_filter.label(), "filter entries by tag substring"),
+        row(
+            k.command.label(),
+            "command bar (:q, :theme <name>, :focus <proj>, verb ingest)",
+        ),
         Line::from(""),
-        Line::from("  Tasks panel"),
-        Line::from("  d  mark done    c  cancel    b  block"),
-        Line::from("  s  cycle status filter    w  cycle date filter"),
-        Line::from(""),
-        Line::from("  Detail overlay"),
-        Line::from("  d/c/b  lifecycle   e  edit body   D  delete   L  link"),
-        Line::from("  +  add tag   -  remove tags   K  cycle kind   Esc  close"),
-        Line::from(""),
-        Line::from("  Link overlay"),
-        Line::from("  j/k  navigate target   h/l  change type   Enter  confirm   Esc  cancel"),
-        Line::from(""),
-        Line::from("  Week planner (Shift+W toggle)"),
-        Line::from("  ^h  pool  ^l  week grid  j/k  navigate  r  remove from day  Enter  detail"),
-        Line::from("  a  open day picker  h/l  pick day  Enter  confirm  Esc  back to inspector"),
-        Line::from("  Shift+H  prev week  Shift+L  next week"),
+        Line::from(Span::styled(
+            " Entry Actions & Multi-Select",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        row(
+            k.select.label(),
+            "toggle multi-select checkbox on current entry",
+        ),
+        row(
+            format!(
+                "{} / {} / {} / {}",
+                k.done.label(),
+                k.cancel.label(),
+                k.block.label(),
+                k.doing.label()
+            ),
+            "set done / cancelled / blocked / doing (batch if selected)",
+        ),
+        row(
+            k.tag_add.label(),
+            "add/remove tags (+tag / -tag) on current or batch",
+        ),
+        row(
+            k.delete.label(),
+            "delete current or selected entries (or selected doc ref)",
+        ),
+        row(
+            k.link.label(),
+            "link selected entry or document to another item",
+        ),
+        row(
+            "Enter".into(),
+            "open Detail modal / activate Sidebar project",
+        ),
+        row(k.review.label(), "review completed tasks (D/W/M/Q/Y)"),
+        row(format!("{} / Ctrl+c", k.quit.label()), "quit braint TUI"),
     ];
 
     let help = Paragraph::new(help_text)
-        .block(Block::default().borders(Borders::ALL).title(" Help "))
-        .style(Style::default().bg(ratatui::style::Color::Black));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(accent))
+                .title(" Help "),
+        )
+        .style(Style::default().bg(Color::Black));
     f.render_widget(help, popup);
 }

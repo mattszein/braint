@@ -4,12 +4,14 @@ pub mod app;
 pub mod effects;
 mod event_loop;
 pub mod input;
+pub mod keybinds;
 pub mod layout;
 pub mod overlays;
 pub mod panels;
 pub mod theme;
 pub mod utils;
 
+use crate::config::TuiConfig;
 use braint_api::BraintClient;
 use crossterm::{
     execute,
@@ -19,9 +21,9 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io;
 
 pub use app::App;
-pub use panels::scratch::ScratchPanel;
+pub use event_loop::apply_ws_event;
 
-pub async fn run(client: BraintClient) -> crate::error::Result<()> {
+pub async fn run(client: BraintClient, tui_cfg: TuiConfig) -> crate::error::Result<()> {
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
@@ -37,7 +39,7 @@ pub async fn run(client: BraintClient) -> crate::error::Result<()> {
     let mut terminal =
         Terminal::new(backend).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
 
-    let result = event_loop::run(&mut terminal, client).await;
+    let result = event_loop::run(&mut terminal, client, tui_cfg).await;
 
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);

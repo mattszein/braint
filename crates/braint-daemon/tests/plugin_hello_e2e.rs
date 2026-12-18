@@ -39,7 +39,7 @@ async fn hello_plugin_routes_and_responds() {
     let IngestOutcome::Entry { entry } = outcome else {
         panic!("expected Entry outcome");
     };
-    assert_eq!(entry.kind, EntryKind::Idea);
+    assert_eq!(entry.kind, EntryKind::Note);
     assert_eq!(entry.title, "hello world");
 }
 

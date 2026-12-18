@@ -197,7 +197,7 @@ pub fn merge_entry_op(current: Option<EntryState>, op: &SyncOp) -> Result<Option
         } => {
             let mut st = current.unwrap_or_else(|| EntryState {
                 id: entry_id,
-                kind: kind.unwrap_or(EntryKind::Idea),
+                kind: kind.unwrap_or(EntryKind::Note),
                 title: title.clone().unwrap_or_default(),
                 body: body.clone().unwrap_or_default(),
                 status: status.flatten(),
@@ -240,7 +240,7 @@ pub fn merge_entry_op(current: Option<EntryState>, op: &SyncOp) -> Result<Option
         SyncOpKind::DeleteEntry => {
             let mut st = current.unwrap_or_else(|| EntryState {
                 id: entry_id,
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: String::new(),
                 body: String::new(),
                 status: None,
@@ -546,7 +546,7 @@ mod tests {
             100,
             eid,
             SyncOpKind::CreateEntry {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "Seed".into(),
                 body: "".into(),
                 status: None,
@@ -733,7 +733,7 @@ mod tests {
             100,
             eid,
             SyncOpKind::CreateEntry {
-                kind: EntryKind::Idea,
+                kind: EntryKind::Note,
                 title: "A".into(),
                 body: "".into(),
                 status: None,

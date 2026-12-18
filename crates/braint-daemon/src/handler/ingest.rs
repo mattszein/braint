@@ -75,9 +75,9 @@ pub async fn handle(
             if inv.title.trim().is_empty() {
                 return Err(ApiError::bad_request("entry title must not be empty"));
             }
-            let kind = builtin.entry_kind().unwrap_or(EntryKind::Idea);
+            let kind = builtin.entry_kind().unwrap_or(EntryKind::Note);
             let mut tags = inv.add_tags;
-            if kind != EntryKind::Idea
+            if builtin != BuiltinVerb::Idea
                 && inv.projects.is_empty()
                 && let Some(ref focus) = req.focus_project
                 && let Some(proj_tag) = normalize_tag(&format!("project:{focus}"))

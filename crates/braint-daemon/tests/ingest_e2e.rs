@@ -18,7 +18,8 @@ async fn ingest_creates_row_in_sqlite() {
     let IngestOutcome::Entry { entry } = outcome else {
         panic!("expected Entry outcome, got {outcome:?}");
     };
-    assert_eq!(entry.kind, EntryKind::Idea);
+    assert_eq!(entry.kind, EntryKind::Note);
+    assert!(entry.has_tag("#idea"));
     assert_eq!(entry.title, "explore CRDTs for sync");
     assert_eq!(common::query_active_count(&handle.db_path, entry.id), 1);
 }
@@ -39,7 +40,8 @@ async fn ingest_shorthand_without_verb_defaults_to_idea_and_ignores_focus() {
     let IngestOutcome::Entry { entry } = outcome else {
         panic!("expected Entry outcome");
     };
-    assert_eq!(entry.kind, EntryKind::Idea);
+    assert_eq!(entry.kind, EntryKind::Note);
+    assert!(entry.has_tag("#idea"));
     assert!(
         entry.first_project().is_none(),
         "ideas stay in Scratch by default"

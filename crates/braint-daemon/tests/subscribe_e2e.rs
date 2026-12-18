@@ -41,7 +41,7 @@ async fn websocket_receives_live_crud_and_link_events() {
     let a = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "WS idea A".into(),
             body: String::new(),
             status: None,
@@ -79,7 +79,7 @@ async fn websocket_receives_live_crud_and_link_events() {
     let b = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "WS idea B".into(),
             body: String::new(),
             status: None,
@@ -125,7 +125,7 @@ async fn websocket_client_automatically_reconnects_after_server_restart() {
     let first = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "Before restart".into(),
             body: String::new(),
             status: None,
@@ -159,7 +159,7 @@ async fn websocket_client_automatically_reconnects_after_server_restart() {
     let second = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "After reconnect".into(),
             body: String::new(),
             status: None,

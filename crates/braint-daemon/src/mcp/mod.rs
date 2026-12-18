@@ -284,16 +284,55 @@ impl BraintMcpServer {
         json_tool_result(&entry)
     }
 
+    fn list_always_pinned_entries(&self) -> Result<Vec<Entry>, McpError> {
+        let mut combined = self
+            .state
+            .storage
+            .list_entries(&SearchQuery {
+                tags: vec!["pin:always".into()],
+                ..Default::default()
+            })
+            .map_err(|e| api_err_to_mcp(ApiError::from(e)))?;
+        let legacy = self
+            .state
+            .storage
+            .list_entries(&SearchQuery {
+                tags: vec!["scope:always".into()],
+                ..Default::default()
+            })
+            .map_err(|e| api_err_to_mcp(ApiError::from(e)))?;
+        for item in legacy {
+            if !combined.iter().any(|e| e.id == item.id) {
+                combined.push(item);
+            }
+        }
+        Ok(combined)
+    }
+
     #[tool(
-        description = "Capture a new idea entry in braint",
+        description = "Capture a quick idea as a note tagged #idea in braint",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn create_idea(
         &self,
         Parameters(p): Parameters<CreateIdeaParams>,
     ) -> Result<CallToolResult, McpError> {
-        self.create_entry_inner(EntryKind::Idea, p.title, p.body, None, p.project, p.tags)
-            .await
+        let mut tags = p.tags.unwrap_or_default();
+        if !tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("#idea") || t.eq_ignore_ascii_case("idea"))
+        {
+            tags.insert(0, "#idea".to_string());
+        }
+        self.create_entry_inner(
+            EntryKind::Note,
+            p.title,
+            p.body,
+            None,
+            p.project,
+            Some(tags),
+        )
+        .await
     }
 
     #[tool(
@@ -774,7 +813,7 @@ impl ServerHandler for BraintMcpServer {
         let resources = vec![
             Resource::new("braint://today", "Today")
                 .with_title("Today's Tasks & Always-On Items")
-                .with_description("Active entries tagged when:today plus scope:always reminders")
+                .with_description("Active entries tagged when:today plus pin:always reminders")
                 .with_mime_type("application/json"),
             Resource::new("braint://scratch", "Scratch")
                 .with_title("Untriaged Scratch Buffer")
@@ -782,7 +821,7 @@ impl ServerHandler for BraintMcpServer {
                 .with_mime_type("application/json"),
             Resource::new("braint://focus", "Focus")
                 .with_title("Active Focus Context")
-                .with_description("Currently focused project entries plus scope:always items")
+                .with_description("Currently focused project entries plus pin:always items")
                 .with_mime_type("application/json"),
         ];
         Ok(ListResourcesResult::with_all_items(resources))
@@ -818,14 +857,7 @@ impl ServerHandler for BraintMcpServer {
                         ..Default::default()
                     })
                     .map_err(|e| api_err_to_mcp(ApiError::from(e)))?;
-                let always_entries = self
-                    .state
-                    .storage
-                    .list_entries(&SearchQuery {
-                        tags: vec!["scope:always".into()],
-                        ..Default::default()
-                    })
-                    .map_err(|e| api_err_to_mcp(ApiError::from(e)))?;
+                let always_entries = self.list_always_pinned_entries()?;
                 serde_json::to_string_pretty(&serde_json::json!({
                     "today": today_entries,
                     "always": always_entries,
@@ -857,14 +889,7 @@ impl ServerHandler for BraintMcpServer {
                 } else {
                     Vec::new()
                 };
-                let always_entries = self
-                    .state
-                    .storage
-                    .list_entries(&SearchQuery {
-                        tags: vec!["scope:always".into()],
-                        ..Default::default()
-                    })
-                    .map_err(|e| api_err_to_mcp(ApiError::from(e)))?;
+                let always_entries = self.list_always_pinned_entries()?;
                 serde_json::to_string_pretty(&serde_json::json!({
                     "focus_project": focus_project,
                     "entries": focus_entries,

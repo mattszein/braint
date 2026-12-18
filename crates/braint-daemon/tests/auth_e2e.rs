@@ -44,7 +44,7 @@ async fn bearer_token_enforced_on_api_routes_while_health_is_open() {
     let entry = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "Authed entry".into(),
             body: String::new(),
             status: None,

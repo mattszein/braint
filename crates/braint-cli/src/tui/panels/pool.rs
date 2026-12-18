@@ -1,228 +1,47 @@
-//! Unassigned task pool — tasks that are open or in-progress and have no `when:YYYYMMDD` date tag.
+//! Unassigned task pool — renders cached `pool_indices` from `App`.
 
-use braint_proto::{Entry, EntryChange, EntryKind};
+use crate::tui::app::{App, PaneFocus};
+use crate::tui::panels::{list_highlight_style, render_panel_empty};
+use crate::tui::theme;
+use crate::tui::utils::{entry_status, truncate_str};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{List, ListItem, ListState},
+    widgets::{List, ListItem},
 };
 
-use crate::tui::theme;
-use crate::tui::utils::{entry_status, truncate_str};
-
-use super::{Panel, PanelCtx};
-
-pub struct PoolPanel {
-    pub entries: Vec<Entry>,
-    pub list_state: ListState,
-}
-
-impl Default for PoolPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PoolPanel {
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            list_state: ListState::default(),
-        }
+pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
+    if app.cache.pool_indices.is_empty() {
+        render_panel_empty(f, area, "No unscheduled open tasks.");
+        return;
     }
 
-    pub fn load(&mut self, all: &[Entry]) {
-        self.entries = all
-            .iter()
-            .filter(|e| e.kind == EntryKind::Task)
-            .filter(|e| {
-                let status = entry_status(e);
-                status == "open" || status == "in_progress"
-            })
-            .filter(|e| {
-                !e.tag_value("when")
-                    .is_some_and(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
-            })
-            .cloned()
-            .collect();
-    }
+    let list_width = area.width as usize;
+    let items: Vec<ListItem> = app
+        .cache
+        .pool_indices
+        .iter()
+        .filter_map(|&idx| app.entries.get(idx))
+        .map(|e| {
+            let status_str = entry_status(e);
+            let glyph = theme::status_glyph(status_str);
+            let glyph_color = app.theme.status_color(status_str);
+            let body_width = list_width.saturating_sub(5);
+            let body = truncate_str(e.title.as_str(), body_width);
+            ListItem::new(Line::from(vec![
+                Span::styled(glyph, Style::default().fg(glyph_color)),
+                Span::raw(" "),
+                Span::raw(body),
+            ]))
+        })
+        .collect();
 
-    pub fn on_change(&mut self, change: EntryChange, entry: Entry) {
-        match change {
-            EntryChange::Created => {
-                if Self::is_pool_candidate(&entry) {
-                    self.entries.insert(0, entry);
-                }
-            }
-            EntryChange::Updated => {
-                let pos = self.entries.iter().position(|e| e.id == entry.id);
-                if Self::is_pool_candidate(&entry) {
-                    if let Some(i) = pos {
-                        self.entries[i] = entry;
-                    } else {
-                        self.entries.insert(0, entry);
-                    }
-                } else if pos.is_some() {
-                    self.entries.retain(|e| e.id != entry.id);
-                    if self.entries.is_empty() {
-                        self.list_state.select(None);
-                    }
-                }
-            }
-            EntryChange::Deleted => {
-                self.entries.retain(|e| e.id != entry.id);
-                if self.entries.is_empty() {
-                    self.list_state.select(None);
-                }
-            }
-        }
-    }
+    let (hl_style, hl_sym) = list_highlight_style(app.pane_focus == PaneFocus::Pool, &app.theme);
+    let list = List::new(items)
+        .highlight_style(hl_style)
+        .highlight_symbol(hl_sym);
 
-    fn is_pool_candidate(entry: &Entry) -> bool {
-        if entry.kind != EntryKind::Task {
-            return false;
-        }
-        let status = entry_status(entry);
-        if status != "open" && status != "in_progress" {
-            return false;
-        }
-        !entry
-            .tag_value("when")
-            .is_some_and(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
-    }
-
-    pub fn nav_next(&mut self) {
-        let len = self.entries.len();
-        if len == 0 {
-            return;
-        }
-        let i = self
-            .list_state
-            .selected()
-            .map(|i| (i + 1) % len)
-            .unwrap_or(0);
-        self.list_state.select(Some(i));
-    }
-
-    pub fn nav_prev(&mut self) {
-        let len = self.entries.len();
-        if len == 0 {
-            return;
-        }
-        let i = self
-            .list_state
-            .selected()
-            .map(|i| if i == 0 { len - 1 } else { i - 1 })
-            .unwrap_or(0);
-        self.list_state.select(Some(i));
-    }
-
-    pub fn selected_entry(&self) -> Option<&Entry> {
-        self.list_state.selected().and_then(|i| self.entries.get(i))
-    }
-}
-
-impl Panel for PoolPanel {
-    fn render(&mut self, f: &mut Frame, area: Rect, ctx: &PanelCtx) {
-        let list_width = area.width as usize;
-        let theme_status_open = ctx.theme.status_open;
-        let theme_status_done = ctx.theme.status_done;
-        let theme_status_blocked = ctx.theme.status_blocked;
-        let theme_status_cancelled = ctx.theme.status_cancelled;
-        let theme_status_in_progress = ctx.theme.status_in_progress;
-
-        let items: Vec<ListItem> = self
-            .entries
-            .iter()
-            .map(|e| {
-                let status_str = entry_status(e);
-                let glyph = theme::status_glyph(status_str);
-                let glyph_color = match status_str {
-                    "done" => theme_status_done,
-                    "blocked" => theme_status_blocked,
-                    "cancelled" => theme_status_cancelled,
-                    "in_progress" => theme_status_in_progress,
-                    _ => theme_status_open,
-                };
-                let body_width = list_width.saturating_sub(5);
-                let body = truncate_str(e.title.as_str(), body_width);
-                ListItem::new(Line::from(vec![
-                    Span::styled(glyph, Style::default().fg(glyph_color)),
-                    Span::raw(" "),
-                    Span::raw(body),
-                ]))
-            })
-            .collect();
-
-        let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("▶ ");
-
-        f.render_stateful_widget(list, area, &mut self.list_state);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use braint_proto::{EntryId, Hlc, TaskStatus};
-
-    fn make_task(status: TaskStatus, when: Option<&str>) -> Entry {
-        let hlc = Hlc::pack(1, 0);
-        let mut tags = Vec::new();
-        if let Some(w) = when {
-            tags.push(format!("when:{w}"));
-        }
-        Entry {
-            id: EntryId::generate(),
-            kind: EntryKind::Task,
-            title: "task".to_string(),
-            body: String::new(),
-            status: Some(status),
-            created_hlc: hlc,
-            updated_hlc: hlc,
-            deleted_at: None,
-            tags,
-        }
-    }
-
-    #[test]
-    fn load_filters_unassigned_open() {
-        let mut panel = PoolPanel::new();
-        let open_no_when = make_task(TaskStatus::Open, None);
-        let done = make_task(TaskStatus::Done, None);
-        let assigned = make_task(TaskStatus::Open, Some("20260522"));
-        let old_style = make_task(TaskStatus::Open, Some("monday"));
-        panel.load(&[open_no_when.clone(), done, assigned, old_style]);
-
-        assert_eq!(panel.entries.len(), 2);
-        assert_eq!(panel.entries[0].id, open_no_when.id);
-    }
-
-    #[test]
-    fn on_change_adds_new_pool_candidate() {
-        let mut panel = PoolPanel::new();
-        let e = make_task(TaskStatus::Open, None);
-        panel.on_change(EntryChange::Created, e.clone());
-        assert_eq!(panel.entries.len(), 1);
-        assert_eq!(panel.entries[0].id, e.id);
-    }
-
-    #[test]
-    fn on_change_removes_when_assigned() {
-        let mut panel = PoolPanel::new();
-        let mut e = make_task(TaskStatus::Open, None);
-        panel.on_change(EntryChange::Created, e.clone());
-        assert_eq!(panel.entries.len(), 1);
-
-        e.tags.push("when:20260522".to_string());
-        panel.on_change(EntryChange::Updated, e);
-        assert!(panel.entries.is_empty());
-    }
+    f.render_stateful_widget(list, area, &mut app.pool_state);
 }

@@ -1,8 +1,9 @@
-//! Link-creation overlay — pick a target entry and a link type, then confirm.
+//! Link-creation overlay — links an Entry or DocumentRef to any target Entry or DocumentRef.
 
-use crate::tui::App;
+use crate::tui::app::App;
+use crate::tui::app::overlay::LinkState;
 use crate::tui::utils::{centered_rect, truncate_str};
-use braint_proto::{Entry, LinkDirection};
+use braint_proto::LinkDirection;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -11,7 +12,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-const LINK_TYPES: [LinkDirection; 5] = [
+pub const LINK_TYPES: [LinkDirection; 5] = [
     LinkDirection::RelatesTo,
     LinkDirection::ParentOf,
     LinkDirection::ChildOf,
@@ -19,42 +20,39 @@ const LINK_TYPES: [LinkDirection; 5] = [
     LinkDirection::BlockedBy,
 ];
 
-pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
-    let popup = centered_rect(70, 22, area);
+pub fn render(app: &mut App, state: &LinkState, f: &mut Frame, area: Rect) {
+    let popup = centered_rect(72, 22, area);
     f.render_widget(Clear, popup);
 
-    let detail_id = app.detail_entry.as_ref().map(|e| e.id);
-    let query = app.link_target_query.to_lowercase();
-    let candidates: Vec<&Entry> = app
-        .scratch
-        .entries
-        .iter()
-        .filter(|e| Some(e.id) != detail_id)
-        .filter(|e| query.is_empty() || e.title.to_lowercase().contains(&query))
-        .take(50)
-        .collect();
+    let header = format!(" Link '{}' to: ", truncate_str(&state.from_title, 40));
 
-    let header = match &app.detail_entry {
-        Some(e) => format!(" Link '{}' to: ", truncate_str(&e.title, 40)),
-        None => " Link to: ".to_string(),
-    };
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  Filter: ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{}_", state.query)),
+        ]),
+        Line::from(""),
+    ];
 
-    let mut lines = vec![Line::from("")];
-
-    if candidates.is_empty() {
+    if state.targets.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  No matching entries.",
+            "  No matching targets.",
             Style::default().fg(Color::DarkGray),
         )));
     } else {
-        let w = popup.width.saturating_sub(8) as usize;
-        for (i, e) in candidates.iter().enumerate() {
-            let prefix = if i == app.link_target_cursor {
+        let w = popup.width.saturating_sub(14) as usize;
+        let max_rows = (popup.height as usize).saturating_sub(9).max(1);
+        let scroll = state
+            .target_cursor
+            .saturating_sub(max_rows.saturating_sub(1));
+        for (i, cand) in state.targets.iter().enumerate().skip(scroll).take(max_rows) {
+            let prefix = if i == state.target_cursor {
                 "▶ "
             } else {
                 "  "
             };
-            let style = if i == app.link_target_cursor {
+            let style = if i == state.target_cursor {
                 Style::default()
                     .bg(Color::DarkGray)
                     .add_modifier(Modifier::BOLD)
@@ -63,21 +61,24 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
             };
             lines.push(Line::from(vec![
                 Span::styled(prefix, style),
-                Span::styled(truncate_str(&e.title, w), style),
+                Span::styled(
+                    format!("[{}] ", cand.badge),
+                    Style::default().fg(app.theme.secondary),
+                ),
+                Span::styled(truncate_str(&cand.title, w), style),
             ]));
         }
     }
 
     lines.push(Line::from(""));
 
-    // Link type selector
     let mut type_line: Vec<Span> = vec![Span::styled(
         "  Type: ",
         Style::default().fg(Color::DarkGray),
     )];
     for (i, lt) in LINK_TYPES.iter().enumerate() {
-        let label = format!("[{}]", lt);
-        let span = if i == app.link_type_cursor {
+        let label = format!("[{lt}]");
+        let span = if i == state.type_cursor {
             Span::styled(
                 label,
                 Style::default()
@@ -95,7 +96,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
 
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  [j/k] navigate  [h/l] type  [Enter] confirm  [Esc] cancel",
+        "  [↑/↓ or j/k] target  [←/→ or h/l] type  [type] filter  [Enter] confirm  [Esc] cancel",
         Style::default().fg(Color::DarkGray),
     )));
 

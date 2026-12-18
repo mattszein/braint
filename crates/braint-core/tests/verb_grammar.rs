@@ -4,7 +4,7 @@ use braint_proto::{EntryKind, TaskStatus};
 #[test]
 fn parses_all_builtin_verbs() {
     let cases = [
-        ("idea", BuiltinVerb::Idea, Some(EntryKind::Idea)),
+        ("idea", BuiltinVerb::Idea, Some(EntryKind::Note)),
         ("task", BuiltinVerb::Task, Some(EntryKind::Task)),
         ("todo", BuiltinVerb::Task, Some(EntryKind::Task)),
         ("note", BuiltinVerb::Note, Some(EntryKind::Note)),
@@ -53,23 +53,25 @@ fn drops_for_project_magic_so_english_for_stays_in_title() {
 #[test]
 fn multiple_projects_and_principal_tags_parsed() {
     let inv = parse_verb(
-        r#"task project:homelab project:braint when:today due:2026-12-20 repeat:weekdays priority:high scope:always status:doing #net "audit firewall rules""#,
+        r#"task scope:hobbies project:music-app cat:sound category:apps pin:always when:today due:2026-12-20 repeat:weekdays priority:high status:doing #net "audit firewall rules""#,
     )
     .unwrap();
     assert_eq!(inv.kind, Some(EntryKind::Task));
-    assert_eq!(inv.projects, vec!["homelab", "braint"]);
+    assert_eq!(inv.projects, vec!["music-app"]);
     assert_eq!(inv.status, Some(TaskStatus::Doing));
     assert_eq!(inv.title, "audit firewall rules");
     assert_eq!(
         inv.add_tags,
         vec![
-            "project:homelab",
-            "project:braint",
+            "scope:hobbies",
+            "project:music-app",
+            "category:sound",
+            "category:apps",
+            "pin:always",
             "when:today",
             "due:2026-12-20",
             "repeat:weekdays",
             "priority:high",
-            "scope:always",
             "#net",
         ]
     );
@@ -107,9 +109,9 @@ fn quoted_text_is_not_parsed_as_tags_or_separator() {
 fn shorthand_defaults_to_idea_and_preserves_explicit_verbs() {
     let idea = parse_shorthand("look into solar battery backup #homelab").unwrap();
     assert_eq!(idea.builtin, Some(BuiltinVerb::Idea));
-    assert_eq!(idea.kind, Some(EntryKind::Idea));
+    assert_eq!(idea.kind, Some(EntryKind::Note));
     assert_eq!(idea.title, "look into solar battery backup");
-    assert_eq!(idea.add_tags, vec!["#homelab"]);
+    assert_eq!(idea.add_tags, vec!["#idea", "#homelab"]);
 
     let task = parse_shorthand("task when:today write HLC tests").unwrap();
     assert_eq!(task.builtin, Some(BuiltinVerb::Task));
@@ -131,9 +133,10 @@ fn plugin_verb_yields_none_builtin_and_preserves_positional() {
 #[test]
 fn separator_routes_pre_separator_tokens_to_positional() {
     let inv = parse_verb("idea proj-id -- full title after dash").unwrap();
-    assert_eq!(inv.kind, Some(EntryKind::Idea));
+    assert_eq!(inv.kind, Some(EntryKind::Note));
     assert_eq!(inv.positional, vec!["proj-id"]);
     assert_eq!(inv.title, "full title after dash");
+    assert_eq!(inv.add_tags, vec!["#idea"]);
 }
 
 #[test]
@@ -144,6 +147,7 @@ fn normalize_tag_handles_valid_and_malformed_inputs() {
         normalize_tag("Project:Braint"),
         Some("project:braint".into())
     );
+    assert_eq!(normalize_tag("cat:Sound"), Some("category:sound".into()));
     assert_eq!(normalize_tag("energy:LOW"), Some("energy:low".into()));
     assert_eq!(normalize_tag(""), None);
     assert_eq!(normalize_tag("#"), None);

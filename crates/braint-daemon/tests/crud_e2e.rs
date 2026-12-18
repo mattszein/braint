@@ -13,7 +13,7 @@ async fn typed_crud_roundtrip_and_prefix_resolution() {
     let created = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "Original title".into(),
             body: "Detailed body".into(),
             status: None,
@@ -54,7 +54,7 @@ async fn ambiguous_prefix_returns_400_and_unknown_returns_404() {
     let _a = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "First".into(),
             body: String::new(),
             status: None,
@@ -65,7 +65,7 @@ async fn ambiguous_prefix_returns_400_and_unknown_returns_404() {
     let b = handle
         .client
         .create_entry(&CreateEntryRequest {
-            kind: EntryKind::Idea,
+            kind: EntryKind::Note,
             title: "Second".into(),
             body: String::new(),
             status: None,
