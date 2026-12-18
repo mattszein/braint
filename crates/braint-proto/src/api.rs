@@ -225,6 +225,12 @@ pub enum WsEvent {
     Activity {
         record: ActivityRecord,
     },
+    SyncStatus {
+        connected_peers: usize,
+        total_peers: usize,
+        syncing: bool,
+        last_sync_ms: Option<i64>,
+    },
 }
 
 /// Structured HTTP error payload returned by `/api/v1/*`.

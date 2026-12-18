@@ -25,6 +25,7 @@ base64 = { workspace = true }
 braint-core = { path = "../braint-core" }
 braint-proto = { path = "../braint-proto" }
 braint-storage = { path = "../braint-storage" }
+braint-sync = { path = "../braint-sync" }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 directories = { workspace = true }

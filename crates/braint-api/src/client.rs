@@ -5,8 +5,8 @@ use braint_proto::{
     ActivityRecord, ApiErrorResponse, CreateEntryRequest, CreateLinkRequest,
     DeleteDocumentResponse, DeleteEntryResponse, DocumentContentResponse, DocumentRef, Entry,
     EntryLink, HealthResponse, IngestOutcome, IngestTextRequest, ListActivityQuery,
-    ListDocumentsQuery, SaveDocumentRequest, SearchQuery, SearchResponse, TagPatchRequest,
-    UnlinkResponse, UpdateEntryRequest, WsEvent,
+    ListDocumentsQuery, SaveDocumentRequest, SearchQuery, SearchResponse, SyncNowResponse,
+    SyncStatusResponse, TagPatchRequest, UnlinkResponse, UpdateEntryRequest, WsEvent,
 };
 use futures::StreamExt;
 use reqwest::{Method, RequestBuilder, header};
@@ -275,6 +275,18 @@ impl BraintClient {
             params.push(("before_seq", before.to_string()));
         }
         self.send_json(self.prepare(Method::GET, "/api/v1/activity").query(&params))
+            .await
+    }
+
+    /// `GET /api/v1/sync/status`
+    pub async fn sync_status(&self) -> Result<SyncStatusResponse> {
+        self.send_json(self.prepare(Method::GET, "/api/v1/sync/status"))
+            .await
+    }
+
+    /// `POST /api/v1/sync/now`
+    pub async fn sync_now(&self) -> Result<SyncNowResponse> {
+        self.send_json(self.prepare(Method::POST, "/api/v1/sync/now"))
             .await
     }
 

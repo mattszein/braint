@@ -296,3 +296,32 @@ fn ws_doc_events_update_documents_tab_cache() {
     app.ensure_cache();
     assert!(app.cache.doc_indices.is_empty());
 }
+
+#[test]
+fn topbar_renders_live_sync_status_indicator() {
+    let mut app = App::new();
+
+    apply_ws_event(
+        &mut app,
+        WsEvent::SyncStatus {
+            connected_peers: 1,
+            total_peers: 2,
+            syncing: false,
+            last_sync_ms: Some(1_700_000_000_000),
+        },
+    );
+    let rendered = render_to_string(&mut app, 115, 30);
+    assert!(rendered.contains("⇄ 1/2"));
+
+    apply_ws_event(
+        &mut app,
+        WsEvent::SyncStatus {
+            connected_peers: 1,
+            total_peers: 2,
+            syncing: true,
+            last_sync_ms: Some(1_700_000_000_000),
+        },
+    );
+    let rendered_syncing = render_to_string(&mut app, 115, 30);
+    assert!(rendered_syncing.contains("⟳ sync"));
+}

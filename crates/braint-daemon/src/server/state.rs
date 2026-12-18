@@ -5,6 +5,7 @@ use crate::docs::registry::DocumentRegistry;
 use crate::{config::DaemonConfig, plugin::PluginManager};
 use braint_proto::{DeviceId, DocumentRefId, EntityId, EntryId, WsEvent};
 use braint_storage::{StorageError, StorageHandle};
+use braint_sync::SyncEngine;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -24,6 +25,8 @@ pub struct DaemonState {
     pub plugins: Arc<PluginManager>,
     /// Active Document Provider registry (`local_fs`, optional `s3`, routing rules).
     pub docs: Arc<DocumentRegistry>,
+    /// Hybrid P2P multi-device sync engine.
+    pub sync: SyncEngine,
     /// Broadcast channel for live WebSocket events.
     pub events_tx: broadcast::Sender<WsEvent>,
 }
@@ -54,12 +57,14 @@ impl DaemonState {
         docs: DocumentRegistry,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let sync = crate::sync::start_sync_engine(&storage, &config, events_tx.clone());
         Self {
             storage,
             device_id,
             config: Arc::new(config),
             plugins: Arc::new(plugins),
             docs: Arc::new(docs),
+            sync,
             events_tx,
         }
     }

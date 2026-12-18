@@ -2,19 +2,19 @@
 
 use crate::error::{Result, StorageError};
 use crate::migrations;
-use crate::ops;
+use crate::ops::{self, ApplyOpsOutcome};
 use crate::pool::ReadPool;
 use crate::queries;
 use braint_core::HlcClock;
 use braint_proto::{
     ActivityRecord, CreateEntryRequest, DeviceId, DocumentRef, DocumentRefId, EntityId, Entry,
-    EntryId, EntryLink, Hlc, LinkDirection, SearchQuery, SyncOp, TagPatchRequest,
+    EntryId, EntryLink, Hlc, LinkDirection, SearchQuery, SyncOp, SyncPeerRecord, TagPatchRequest,
     UpdateEntryRequest, VectorWatermark,
 };
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 enum WriteCommand {
     CreateEntry {
@@ -76,7 +76,11 @@ enum WriteCommand {
     },
     ApplyRemoteOps {
         ops: Vec<SyncOp>,
-        reply: oneshot::Sender<Result<usize>>,
+        reply: oneshot::Sender<Result<ApplyOpsOutcome>>,
+    },
+    UpsertSyncPeer {
+        peer: SyncPeerRecord,
+        reply: oneshot::Sender<Result<()>>,
     },
 }
 
@@ -89,6 +93,7 @@ pub struct StorageHandle {
     write_tx: mpsc::Sender<WriteCommand>,
     read_pool: Arc<ReadPool>,
     clock: Arc<HlcClock>,
+    ops_seq_rx: watch::Receiver<u64>,
 }
 
 impl StorageHandle {
@@ -115,20 +120,26 @@ impl StorageHandle {
         let read_pool = Arc::new(ReadPool::new(path.to_path_buf(), 8));
 
         let (write_tx, mut write_rx) = mpsc::channel::<WriteCommand>(256);
+        let (ops_seq_tx, ops_seq_rx) = watch::channel::<u64>(0);
         let writer_clock = Arc::clone(&clock);
 
         std::thread::Builder::new()
             .name("braint-sqlite-writer".to_string())
             .spawn(move || {
+                let mut seq: u64 = 0;
+                let mut bump_ops = || {
+                    seq = seq.wrapping_add(1);
+                    let _ = ops_seq_tx.send(seq);
+                };
+
                 while let Some(cmd) = write_rx.blocking_recv() {
                     match cmd {
                         WriteCommand::CreateEntry { actor, req, reply } => {
-                            let _ = reply.send(ops::create_entry(
-                                &mut conn,
-                                &writer_clock,
-                                &actor,
-                                req,
-                            ));
+                            let res = ops::create_entry(&mut conn, &writer_clock, &actor, req);
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::UpdateEntry {
                             actor,
@@ -136,13 +147,12 @@ impl StorageHandle {
                             patch,
                             reply,
                         } => {
-                            let _ = reply.send(ops::update_entry(
-                                &mut conn,
-                                &writer_clock,
-                                &actor,
-                                id,
-                                patch,
-                            ));
+                            let res =
+                                ops::update_entry(&mut conn, &writer_clock, &actor, id, patch);
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::PatchTags {
                             actor,
@@ -150,17 +160,18 @@ impl StorageHandle {
                             patch,
                             reply,
                         } => {
-                            let _ = reply.send(ops::patch_tags(
-                                &mut conn,
-                                &writer_clock,
-                                &actor,
-                                id,
-                                patch,
-                            ));
+                            let res = ops::patch_tags(&mut conn, &writer_clock, &actor, id, patch);
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::DeleteEntry { actor, id, reply } => {
-                            let _ =
-                                reply.send(ops::delete_entry(&mut conn, &writer_clock, &actor, id));
+                            let res = ops::delete_entry(&mut conn, &writer_clock, &actor, id);
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::AddLink {
                             actor,
@@ -169,14 +180,18 @@ impl StorageHandle {
                             direction,
                             reply,
                         } => {
-                            let _ = reply.send(ops::add_link(
+                            let res = ops::add_link(
                                 &mut conn,
                                 &writer_clock,
                                 &actor,
                                 from,
                                 to,
                                 direction,
-                            ));
+                            );
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::RemoveLink {
                             actor,
@@ -185,30 +200,32 @@ impl StorageHandle {
                             direction,
                             reply,
                         } => {
-                            let _ = reply.send(ops::remove_link(
+                            let res = ops::remove_link(
                                 &mut conn,
                                 &writer_clock,
                                 &actor,
                                 from,
                                 to,
                                 direction,
-                            ));
+                            );
+                            if matches!(res, Ok(true)) {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::UpsertDocRef { actor, doc, reply } => {
-                            let _ = reply.send(ops::upsert_doc_ref(
-                                &mut conn,
-                                &writer_clock,
-                                &actor,
-                                doc,
-                            ));
+                            let res = ops::upsert_doc_ref(&mut conn, &writer_clock, &actor, doc);
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::DeleteDocRef { actor, id, reply } => {
-                            let _ = reply.send(ops::delete_doc_ref(
-                                &mut conn,
-                                &writer_clock,
-                                &actor,
-                                id,
-                            ));
+                            let res = ops::delete_doc_ref(&mut conn, &writer_clock, &actor, id);
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::UpsertSchedulerState {
                             template_id,
@@ -227,17 +244,30 @@ impl StorageHandle {
                             instance_id,
                             reply,
                         } => {
-                            let _ = reply.send(ops::spawn_recurring_instance(
+                            let res = ops::spawn_recurring_instance(
                                 &mut conn,
                                 &writer_clock,
                                 template_id,
                                 &spawn_date,
                                 instance_id,
-                            ));
+                            );
+                            if res.is_ok() {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
                         }
                         WriteCommand::ApplyRemoteOps { ops: batch, reply } => {
-                            let _ =
-                                reply.send(ops::apply_remote_ops(&mut conn, &writer_clock, batch));
+                            let res =
+                                ops::apply_remote_ops_detailed(&mut conn, &writer_clock, batch);
+                            if let Ok(ref out) = res
+                                && out.applied > 0
+                            {
+                                bump_ops();
+                            }
+                            let _ = reply.send(res);
+                        }
+                        WriteCommand::UpsertSyncPeer { peer, reply } => {
+                            let _ = reply.send(ops::upsert_sync_peer(&mut conn, &peer));
                         }
                     }
                 }
@@ -247,6 +277,7 @@ impl StorageHandle {
             write_tx,
             read_pool,
             clock,
+            ops_seq_rx,
         })
     }
 
@@ -258,6 +289,11 @@ impl StorageHandle {
     /// Return the local peer's [`DeviceId`].
     pub fn device_id(&self) -> DeviceId {
         self.clock.device_id()
+    }
+
+    /// Subscribe to monotonically increasing op-log sequence ticks emitted on every committed op.
+    pub fn subscribe_ops(&self) -> watch::Receiver<u64> {
+        self.ops_seq_rx.clone()
     }
 
     async fn send_write<T>(
@@ -391,7 +427,16 @@ impl StorageHandle {
     }
 
     pub async fn apply_remote_ops(&self, ops: Vec<SyncOp>) -> Result<usize> {
+        Ok(self.apply_remote_ops_detailed(ops).await?.applied)
+    }
+
+    pub async fn apply_remote_ops_detailed(&self, ops: Vec<SyncOp>) -> Result<ApplyOpsOutcome> {
         self.send_write(|reply| WriteCommand::ApplyRemoteOps { ops, reply })
+            .await
+    }
+
+    pub async fn upsert_sync_peer(&self, peer: SyncPeerRecord) -> Result<()> {
+        self.send_write(|reply| WriteCommand::UpsertSyncPeer { peer, reply })
             .await
     }
 
@@ -474,5 +519,10 @@ impl StorageHandle {
     ) -> Result<Vec<SyncOp>> {
         let conn = self.read_pool.get()?;
         queries::list_ops_since(&conn, watermark, limit)
+    }
+
+    pub fn list_sync_peers(&self) -> Result<Vec<SyncPeerRecord>> {
+        let conn = self.read_pool.get()?;
+        queries::list_sync_peers(&conn)
     }
 }

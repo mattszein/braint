@@ -60,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(h) = watcher_handle {
         h.abort();
     }
+    state.sync.shutdown();
     state.plugins.shutdown().await;
     res
 }
