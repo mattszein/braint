@@ -30,6 +30,14 @@ pub async fn handle(
         return Ok(true);
     }
 
+    // Manual snapshot refresh (`Ctrl+r`)
+    if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if crate::tui::event_loop::reload_snapshot(app, client).await {
+            app.set_status("refreshed from daemon");
+        }
+        return Ok(false);
+    }
+
     // Help
     if km.help.matches(key) {
         app.active_overlay = Some(Overlay::Help);
@@ -729,6 +737,38 @@ pub fn build_link_candidates(
 async fn run_command(app: &mut App, client: &mut BraintClient, cmd: &str) -> bool {
     if cmd == "q" || cmd == "quit" {
         return true;
+    }
+    if cmd == "refresh" || cmd == "reload" {
+        if crate::tui::event_loop::reload_snapshot(app, client).await {
+            app.set_status("refreshed from daemon");
+        }
+        return false;
+    }
+    if cmd == "sync" {
+        match client.sync_now().await {
+            Ok(res) => {
+                if let Ok(st) = client.sync_status().await {
+                    app.sync_status = crate::tui::app::TuiSyncStatus {
+                        connected_peers: st.connected_peers,
+                        total_peers: st.total_peers,
+                        syncing: st.syncing,
+                        last_sync_ms: st.last_sync_ms,
+                    };
+                }
+                let ok_count = res.results.iter().filter(|r| r.ok).count();
+                app.set_status(format!(
+                    "synced {}/{} peer(s): ↑{} ↓{}",
+                    ok_count,
+                    res.results.len(),
+                    res.total_pushed,
+                    res.total_pulled
+                ));
+            }
+            Err(e) => {
+                app.set_status(format!("sync error: {e}"));
+            }
+        }
+        return false;
     }
     if let Some(theme_name) = cmd.strip_prefix("theme ") {
         let name = theme_name.trim();

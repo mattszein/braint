@@ -14,3 +14,4 @@ pub mod queries;
 
 pub use error::{Result, StorageError};
 pub use handle::StorageHandle;
+pub use ops::ApplyOpsOutcome;

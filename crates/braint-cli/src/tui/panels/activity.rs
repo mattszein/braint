@@ -26,6 +26,14 @@ impl ActivityPanel {
         }
     }
 
+    pub fn replace_records(&mut self, records: &[ActivityRecord]) {
+        self.lines.clear();
+        self.scroll = 0;
+        for rec in records {
+            self.push_record(rec, false);
+        }
+    }
+
     pub fn push_record(&mut self, rec: &ActivityRecord, prepend: bool) {
         let (action, color) = match rec.change_type.as_str() {
             ct if ct.contains("created") || ct.contains("added") || ct.contains("upserted") => {

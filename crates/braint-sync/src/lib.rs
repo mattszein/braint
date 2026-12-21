@@ -1,20 +1,15 @@
-//! braint-sync — peer watermarks, push/pull op exchange, and hybrid sync engine.
-//!
-//! Scaffolded in Phase 0; peer op exchange and sync engine are implemented in
-//! Phase 5.
+//! braint-sync — peer watermarks, push/pull op exchange, and hybrid multi-device sync engine.
 
-use braint_core as _;
-use braint_proto as _;
-use braint_storage as _;
-use thiserror::Error;
+pub mod config;
+pub mod engine;
+pub mod error;
+pub mod protocol;
+pub mod transport;
 
-/// Errors returned by the `braint-sync` crate.
-#[derive(Debug, Error)]
-pub enum SyncError {
-    /// Placeholder error variant for unimplemented Phase 5 sync operations.
-    #[error("sync not yet implemented: {0}")]
-    Unimplemented(&'static str),
-}
-
-/// Convenience result alias for `braint-sync`.
-pub type Result<T> = std::result::Result<T, SyncError>;
+pub use config::{PeerConfig, SyncConfig, sort_peers_by_priority};
+pub use engine::{SyncEngine, SyncEngineEvent};
+pub use error::{Result, SyncError};
+pub use protocol::{
+    DEFAULT_MAX_BATCH_OPS, ExchangeSummary, handle_exchange, sync_once_with_transport,
+};
+pub use transport::{HttpSyncTransport, SyncTransport, build_sync_ws_url};

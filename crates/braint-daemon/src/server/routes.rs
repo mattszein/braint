@@ -4,6 +4,7 @@ use crate::docs::service as doc_service;
 use crate::handler;
 use crate::mcp::BraintMcpServer;
 use crate::server::{auth::require_bearer_auth, error::ApiError, state::DaemonState};
+use crate::sync as sync_routes;
 use axum::{
     Json, Router,
     extract::{
@@ -124,6 +125,13 @@ pub fn build_router_with_shutdown(state: DaemonState) -> (Router, impl FnOnce() 
         .route("/search", get(search))
         .route("/activity", get(list_activity))
         .route("/events", get(ws_events))
+        .route("/sync/status", get(sync_routes::get_sync_status))
+        .route("/sync/now", post(sync_routes::trigger_sync_now))
+        .layer(auth_layer.clone());
+
+    let sync_v1 = Router::new()
+        .route("/exchange", post(sync_routes::sync_exchange))
+        .route("/stream", get(sync_routes::sync_stream))
         .layer(auth_layer.clone());
 
     let mut mcp_cfg = StreamableHttpServerConfig::default();
@@ -152,6 +160,7 @@ pub fn build_router_with_shutdown(state: DaemonState) -> (Router, impl FnOnce() 
     let router = Router::new()
         .route("/health", get(health))
         .nest("/api/v1", api_v1)
+        .nest("/sync/v1", sync_v1)
         .nest("/mcp", mcp_router)
         .with_state(state);
 

@@ -3,5 +3,5 @@
 pub mod client;
 pub mod error;
 
-pub use client::{BraintClient, EventStream};
+pub use client::{BraintClient, EventStream, StatusEventStream, WsStreamItem};
 pub use error::{ApiError, Result};

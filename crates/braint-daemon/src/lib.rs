@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod plugin;
 pub mod scheduler;
 pub mod server;
+pub mod sync;
 
 pub use config::{DaemonConfig, load_or_create_device_id};
 pub use error::{DaemonError, Result};

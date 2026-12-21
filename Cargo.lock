@@ -353,6 +353,7 @@ dependencies = [
  "braint-core",
  "braint-proto",
  "braint-storage",
+ "braint-sync",
  "chrono",
  "chrono-tz",
  "directories",
@@ -423,10 +424,20 @@ dependencies = [
 name = "braint-sync"
 version = "0.2.0"
 dependencies = [
+ "async-trait",
  "braint-core",
  "braint-proto",
  "braint-storage",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

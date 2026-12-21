@@ -110,6 +110,7 @@ pub async fn spawn_test_daemon_full(
         s3: None,
         data_dir: tempdir.path().to_path_buf(),
         plugin_dirs,
+        sync: Default::default(),
     };
 
     let state = DaemonState::with_docs(storage, device_id, config, plugins, registry);

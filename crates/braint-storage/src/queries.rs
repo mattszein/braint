@@ -7,7 +7,7 @@ use braint_core::normalize_tag;
 use braint_proto::{
     ActivityRecord, DeviceId, DocumentRef, DocumentRefId, EntityId, Entry, EntryId, EntryKind,
     EntryLink, Hlc, LinkType, SearchQuery, SyncEntityType, SyncOp, SyncOpId, SyncOpKind,
-    TaskStatus, VectorWatermark,
+    SyncPeerRecord, TaskStatus, VectorWatermark,
 };
 use rusqlite::{Connection, OptionalExtension, types::Value};
 use std::collections::BTreeMap;
@@ -580,4 +580,34 @@ pub fn list_ops_since(
 pub fn max_hlc(conn: &Connection) -> Result<Hlc> {
     let raw: Option<i64> = conn.query_row("SELECT MAX(hlc) FROM sync_ops", [], |r| r.get(0))?;
     Ok(raw.map_or(Hlc::ZERO, Hlc::from_i64))
+}
+
+/// List persisted peer metadata & watermarks from `sync_peers`.
+pub fn list_sync_peers(conn: &Connection) -> Result<Vec<SyncPeerRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT device_id, name, endpoint_url, last_pulled_hlc, last_seen_ms
+         FROM sync_peers
+         ORDER BY last_seen_ms DESC, name ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let dev_b: Vec<u8> = r.get(0)?;
+        let name: String = r.get(1)?;
+        let endpoint_url: Option<String> = r.get(2)?;
+        let hlc_raw: i64 = r.get(3)?;
+        let last_seen_ms: Option<i64> = r.get(4)?;
+        Ok((dev_b, name, endpoint_url, hlc_raw, last_seen_ms))
+    })?;
+
+    let mut peers = Vec::new();
+    for row in rows {
+        let (dev_b, name, endpoint_url, hlc_raw, last_seen_ms) = row?;
+        peers.push(SyncPeerRecord {
+            device_id: DeviceId(decode_uuid(&dev_b)?),
+            name,
+            endpoint_url,
+            last_pulled_hlc: Hlc::from_i64(hlc_raw),
+            last_seen_ms,
+        });
+    }
+    Ok(peers)
 }
