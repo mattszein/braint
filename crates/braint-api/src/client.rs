@@ -8,7 +8,7 @@ use braint_proto::{
     ListDocumentsQuery, SaveDocumentRequest, SearchQuery, SearchResponse, SyncNowResponse,
     SyncStatusResponse, TagPatchRequest, UnlinkResponse, UpdateEntryRequest, WsEvent,
 };
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use reqwest::{Method, RequestBuilder, header};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
@@ -20,6 +20,20 @@ use tokio_tungstenite::{
 
 /// Receiver of live [`WsEvent`]s streamed over `/api/v1/events`.
 pub type EventStream = mpsc::Receiver<WsEvent>;
+
+/// Item emitted by [`BraintClient::subscribe_events_with_status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsStreamItem {
+    /// WebSocket connected (`reconnected == false` on initial connect, `true` after a disconnect).
+    Connected { reconnected: bool },
+    /// WebSocket disconnected or failed to connect; automatic reconnect is underway.
+    Disconnected,
+    /// Live domain event pushed by `braintd`.
+    Event(WsEvent),
+}
+
+/// Receiver of [`WsStreamItem`]s including connection lifecycle transitions.
+pub type StatusEventStream = mpsc::Receiver<WsStreamItem>;
 
 /// Typed async HTTP/WebSocket client for talking to `braintd`.
 #[derive(Debug, Clone)]
@@ -295,6 +309,25 @@ impl BraintClient {
     /// Returns a bounded [`EventStream`] receiver. The background task automatically
     /// reconnects with exponential backoff (`500ms` → `10s`) and stops when the receiver is dropped.
     pub fn subscribe_events(&self) -> Result<EventStream> {
+        let mut status_rx = self.subscribe_events_with_status()?;
+        let (tx, rx) = mpsc::channel(256);
+
+        tokio::spawn(async move {
+            while let Some(item) = status_rx.recv().await {
+                if let WsStreamItem::Event(event) = item
+                    && tx.send(event).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
+    /// Open a reconnecting WebSocket subscription to `/api/v1/events` that also reports
+    /// [`WsStreamItem::Connected`] and [`WsStreamItem::Disconnected`] lifecycle transitions.
+    pub fn subscribe_events_with_status(&self) -> Result<StatusEventStream> {
         let ws_url = build_ws_url(&self.base_url)?;
         let token = self.auth_token.clone();
         let (tx, rx) = mpsc::channel(256);
@@ -302,6 +335,8 @@ impl BraintClient {
         tokio::spawn(async move {
             const BACKOFF_MS: &[u64] = &[500, 1_000, 2_000, 5_000, 10_000];
             let mut backoff_idx = 0usize;
+            let mut ever_connected = false;
+            let mut announced_disconnected = false;
 
             loop {
                 if tx.is_closed() {
@@ -322,40 +357,80 @@ impl BraintClient {
                 }
 
                 match connect_async(req).await {
-                    Ok((mut ws_stream, _)) => {
+                    Ok((ws_stream, _)) => {
                         backoff_idx = 0;
-                        while let Some(msg) = ws_stream.next().await {
-                            match msg {
-                                Ok(Message::Text(txt)) => {
-                                    match serde_json::from_str::<WsEvent>(&txt) {
-                                        Ok(event) => {
-                                            if tx.send(event).await.is_err() {
+                        announced_disconnected = false;
+                        let reconnected = ever_connected;
+                        ever_connected = true;
+
+                        if tx
+                            .send(WsStreamItem::Connected { reconnected })
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+
+                        let (mut ws_sink, mut ws_read) = ws_stream.split();
+                        let mut keepalive = tokio::time::interval(Duration::from_secs(15));
+                        // Consume the immediate first tick.
+                        keepalive.tick().await;
+
+                        loop {
+                            tokio::select! {
+                                _ = tx.closed() => return,
+                                _ = keepalive.tick() => {
+                                    if ws_sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                msg = ws_read.next() => {
+                                    match msg {
+                                        Some(Ok(Message::Text(txt))) => {
+                                            match serde_json::from_str::<WsEvent>(&txt) {
+                                                Ok(event) => {
+                                                    if tx.send(WsStreamItem::Event(event)).await.is_err() {
+                                                        return;
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    tracing::debug!("ignoring unparsed WsEvent: {e}");
+                                                }
+                                            }
+                                        }
+                                        Some(Ok(Message::Close(_))) | None => break,
+                                        Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                                        Some(Ok(Message::Binary(bin))) => {
+                                            if let Ok(event) = serde_json::from_slice::<WsEvent>(&bin)
+                                                && tx.send(WsStreamItem::Event(event)).await.is_err()
+                                            {
                                                 return;
                                             }
                                         }
-                                        Err(e) => {
-                                            tracing::debug!("ignoring unparsed WsEvent: {e}");
+                                        Some(Err(e)) => {
+                                            tracing::debug!("websocket read error: {e}");
+                                            break;
                                         }
                                     }
                                 }
-                                Ok(Message::Close(_)) => break,
-                                Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
-                                Ok(Message::Binary(bin)) => {
-                                    if let Ok(event) = serde_json::from_slice::<WsEvent>(&bin)
-                                        && tx.send(event).await.is_err()
-                                    {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::debug!("websocket read error: {e}");
-                                    break;
-                                }
+                            }
+                        }
+
+                        if !tx.is_closed() {
+                            announced_disconnected = true;
+                            if tx.send(WsStreamItem::Disconnected).await.is_err() {
+                                return;
                             }
                         }
                     }
                     Err(e) => {
                         tracing::debug!("websocket connect failed ({ws_url}): {e}");
+                        if !announced_disconnected && !tx.is_closed() {
+                            announced_disconnected = true;
+                            if tx.send(WsStreamItem::Disconnected).await.is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
 

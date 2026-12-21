@@ -9,7 +9,8 @@ use braint_cli::tui::app::{MainTab, PaneFocus, SidebarFilter, WorkspaceView};
 use braint_cli::tui::panels::tasks::DateFilter;
 use braint_cli::tui::{App, apply_ws_event, layout};
 use braint_proto::{
-    DocumentRef, DocumentRefId, EntityId, Entry, EntryId, EntryKind, Hlc, TaskStatus, WsEvent,
+    ActivityRecord, DeviceId, DocumentRef, DocumentRefId, EntityId, Entry, EntryId, EntryKind, Hlc,
+    TaskStatus, WsEvent,
 };
 use ratatui::{Terminal, backend::TestBackend};
 
@@ -324,4 +325,42 @@ fn topbar_renders_live_sync_status_indicator() {
     );
     let rendered_syncing = render_to_string(&mut app, 115, 30);
     assert!(rendered_syncing.contains("⟳ sync"));
+}
+
+#[test]
+fn activity_replace_records_deduplicates_and_offline_indicator_renders() {
+    let mut app = App::new();
+
+    let rec = ActivityRecord {
+        seq: 1,
+        ts_ms: 1_700_000_000_000,
+        device_id: DeviceId::generate(),
+        actor: "cli".into(),
+        change_type: "entry_created".into(),
+        entity_id: EntityId::from(EntryId::generate()),
+        summary: "Created task".into(),
+    };
+
+    app.activity.replace_records(std::slice::from_ref(&rec));
+    assert_eq!(app.activity.lines.len(), 1);
+    app.activity.replace_records(&[rec.clone(), rec]);
+    assert_eq!(app.activity.lines.len(), 2);
+    app.activity.scroll = 1;
+    app.activity.replace_records(&[]);
+    assert!(app.activity.lines.is_empty());
+    assert_eq!(app.activity.scroll, 0);
+
+    // Offline indicator without sync peers (renders throbber without panicking).
+    app.daemon_ok = false;
+    app.sync_status.total_peers = 0;
+    let offline_no_sync = render_to_string(&mut app, 115, 30);
+    assert!(offline_no_sync.contains("braint"));
+    assert!(!offline_no_sync.contains("●"));
+
+    // Offline indicator with sync peers (renders hollow circle `○` beside sync pill).
+    app.sync_status.total_peers = 2;
+    app.sync_status.connected_peers = 0;
+    let offline_with_sync = render_to_string(&mut app, 115, 30);
+    assert!(offline_with_sync.contains("⇄ 0/2"));
+    assert!(offline_with_sync.contains("○"));
 }

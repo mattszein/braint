@@ -30,6 +30,14 @@ pub async fn handle(
         return Ok(true);
     }
 
+    // Manual snapshot refresh (`Ctrl+r`)
+    if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if crate::tui::event_loop::reload_snapshot(app, client).await {
+            app.set_status("refreshed from daemon");
+        }
+        return Ok(false);
+    }
+
     // Help
     if km.help.matches(key) {
         app.active_overlay = Some(Overlay::Help);
@@ -729,6 +737,12 @@ pub fn build_link_candidates(
 async fn run_command(app: &mut App, client: &mut BraintClient, cmd: &str) -> bool {
     if cmd == "q" || cmd == "quit" {
         return true;
+    }
+    if cmd == "refresh" || cmd == "reload" {
+        if crate::tui::event_loop::reload_snapshot(app, client).await {
+            app.set_status("refreshed from daemon");
+        }
+        return false;
     }
     if cmd == "sync" {
         match client.sync_now().await {

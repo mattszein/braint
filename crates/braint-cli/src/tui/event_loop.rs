@@ -8,24 +8,16 @@ use super::app::cache::PreviewTarget;
 use super::input;
 use super::layout;
 use super::utils::decode_doc_preview;
-use braint_api::BraintClient;
+use braint_api::{BraintClient, WsStreamItem};
 use braint_proto::{EntityId, ListActivityQuery, ListDocumentsQuery, SearchQuery, WsEvent};
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use ratatui::{Terminal, backend::Backend};
 
-pub async fn run<B: Backend>(
-    terminal: &mut Terminal<B>,
-    mut client: BraintClient,
-    tui_cfg: crate::config::TuiConfig,
-) -> crate::error::Result<()> {
-    let mut app = App::with_config(&tui_cfg, crate::config::read_focus());
-
-    let mut ws_rx = client
-        .subscribe_events()
-        .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
-
-    // Initial snapshot: entries, documents, activity.
+/// Reload entries, documents, sync status, and activity rows from `braintd`.
+///
+/// Returns `true` when the primary entries snapshot succeeds.
+pub async fn reload_snapshot(app: &mut App, client: &BraintClient) -> bool {
     match client
         .list_entries(&SearchQuery {
             limit: Some(500),
@@ -40,6 +32,7 @@ pub async fn run<B: Backend>(
         Err(e) => {
             app.daemon_ok = false;
             app.set_status(format!("daemon offline: {e}"));
+            return false;
         }
     }
 
@@ -63,11 +56,26 @@ pub async fn run<B: Backend>(
         })
         .await
     {
-        for row in rows {
-            app.activity.push_record(&row, false);
-        }
+        app.activity.replace_records(&rows);
     }
 
+    app.preview.invalidate();
+    true
+}
+
+pub async fn run<B: Backend>(
+    terminal: &mut Terminal<B>,
+    mut client: BraintClient,
+    tui_cfg: crate::config::TuiConfig,
+) -> crate::error::Result<()> {
+    let mut app = App::with_config(&tui_cfg, crate::config::read_focus());
+
+    let mut ws_rx = client
+        .subscribe_events_with_status()
+        .map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
+
+    // Initial snapshot: entries, documents, sync status, activity.
+    reload_snapshot(&mut app, &client).await;
     refresh_preview_if_needed(&mut app, &client).await;
 
     terminal
@@ -93,11 +101,31 @@ pub async fn run<B: Backend>(
                 }
                 terminal.draw(|f| layout::render(&mut app, f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
-            Some(ws_event) = ws_rx.recv() => {
-                app.daemon_ok = true;
-                apply_ws_event(&mut app, ws_event);
-                app.ensure_cache();
-                refresh_preview_if_needed(&mut app, &client).await;
+            Some(ws_item) = ws_rx.recv() => {
+                match ws_item {
+                    WsStreamItem::Connected { reconnected } => {
+                        if reconnected || !app.daemon_ok {
+                            let ok = reload_snapshot(&mut app, &client).await;
+                            app.ensure_cache();
+                            refresh_preview_if_needed(&mut app, &client).await;
+                            if ok {
+                                app.set_status("reconnected to braintd — refreshed");
+                            }
+                        } else {
+                            app.daemon_ok = true;
+                        }
+                    }
+                    WsStreamItem::Disconnected => {
+                        app.daemon_ok = false;
+                        app.set_status("daemon disconnected — reconnecting...");
+                    }
+                    WsStreamItem::Event(ws_event) => {
+                        app.daemon_ok = true;
+                        apply_ws_event(&mut app, ws_event);
+                        app.ensure_cache();
+                        refresh_preview_if_needed(&mut app, &client).await;
+                    }
+                }
                 terminal.draw(|f| layout::render(&mut app, f)).map_err(|e| crate::error::CliError::Daemon(e.to_string()))?;
             }
             _ = tick.tick() => {
